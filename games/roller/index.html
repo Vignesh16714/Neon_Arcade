@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bullet Heaven - Boss Rush</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body>
+    <div id="game-container">
+        <canvas id="game-canvas"></canvas>
+        <div id="hud">
+            <div id="top-left">
+                <div id="hp-bar-container">
+                    <div id="hp-bar"></div>
+                    <span id="hp-text">100 / 100</span>
+                </div>
+                <div id="xp-bar-container">
+                    <div id="xp-bar"></div>
+                    <span id="xp-text">XP: 0 / 10</span>
+                </div>
+                <div id="level-text">Level 1</div>
+            </div>
+            <div id="top-right">
+                <div id="timer">00:00</div>
+                <div id="kill-count">Kills: 0</div>
+                <div id="gold-display">Gold: 0</div>
+                <div id="clone-indicator" class="hidden">👤 Shadow Clone</div>
+            </div>
+            <div id="boss-hp-container" class="hidden">
+                <span id="boss-name">BOSS</span>
+                <div id="boss-hp-bar-container">
+                    <div id="boss-hp-bar"></div>
+                </div>
+            </div>
+            <div id="bottom-left">
+                <div id="weapons-container"></div>
+            </div>
+            <div id="dash-cooldown-container">
+                <div id="dash-cooldown-bar"></div>
+                <span id="dash-label">DASH [SPACE]</span>
+            </div>
+        </div>
+        <div id="level-up-modal" class="modal-overlay hidden">
+            <div id="level-up-content">
+                <h2>Level Up!</h2>
+                <p id="new-level-text">Choose an upgrade:</p>
+                <div id="upgrade-options"></div>
+            </div>
+        </div>
+        <div id="treasure-modal" class="modal-overlay hidden">
+            <div id="treasure-content"></div>
+        </div>
+        <div id="game-over-modal" class="modal-overlay hidden">
+            <div id="game-over-content">
+                <h2>Game Over</h2>
+                <p id="final-stats"></p>
+                <button id="restart-btn">Play Again</button>
+            </div>
+        </div>
+        <div id="start-modal" class="modal-overlay">
+            <div id="start-content">
+                <h1>BULLET HEAVEN</h1>
+                <p class="subtitle">SURVIVE THE SWARM</p>
+                <div class="controls-guide">
+                    <p>WASD / ARROWS - MOVE</p>
+                    <p>SPACE - DASH</p>
+                    <p>MOUSE - AIM</p>
+                    <p>ESC / P - PAUSE</p>
+                </div>
+                <p class="blink">PRESS START TO PLAY</p>
+                <button id="start-btn">START GAME</button>
+                <br>
+                <button class="hub-btn" onclick="window.location.href='../../index.html'">← HUB</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/utils/vector.js"></script>
+    <script src="js/utils/spatialHash.js"></script>
+    <script src="js/config.js"></script>
+    <script src="js/core/poolManager.js"></script>
+    <script src="js/core/particle.js"></script>
+    <script src="js/entities/gem.js"></script>
+    <script src="js/entities/projectile.js"></script>
+    <script src="js/entities/monolith.js"></script>
+    <script src="js/entities/treasure.js"></script>
+    <script src="js/entities/enemy.js"></script>
+    <script src="js/entities/player.js"></script>
+    <script src="js/entities/shadowClone.js"></script>
+    <script src="js/ui/hud.js"></script>
+    <script src="js/core/game.js"></script>
+</body>
+
+</html>

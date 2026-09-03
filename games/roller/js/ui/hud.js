@@ -6,6 +6,9 @@ class HUD {
         // Cache DOM elements
         this.hpBar = document.getElementById('hp-bar');
         this.hpText = document.getElementById('hp-text');
+        this.shieldBar = document.getElementById('shield-bar');
+        this.shieldBarContainer = document.getElementById('shield-bar-container');
+        this.shieldText = document.getElementById('shield-text');
         this.xpBar = document.getElementById('xp-bar');
         this.xpText = document.getElementById('xp-text');
         this.levelText = document.getElementById('level-text');
@@ -32,6 +35,10 @@ class HUD {
         this.gameOverModal = document.getElementById('game-over-modal');
         this.finalStats = document.getElementById('final-stats');
 
+        // Victory modal
+        this.victoryModal = document.getElementById('victory-modal');
+        this.victoryStats = document.getElementById('victory-stats');
+
         // Start modal
         this.startModal = document.getElementById('start-modal');
         document.getElementById('start-btn').addEventListener('click', () => {
@@ -43,6 +50,14 @@ class HUD {
             this.gameOverModal.classList.add('hidden');
             this.game.restart();
         });
+
+        const victoryRestart = document.getElementById('victory-restart-btn');
+        if (victoryRestart) {
+            victoryRestart.addEventListener('click', () => {
+                this.victoryModal.classList.add('hidden');
+                this.game.restart();
+            });
+        }
     }
 
     update(player, gameTime, currentBoss) {
@@ -50,6 +65,16 @@ class HUD {
         const hpPct = Math.max(0, player.hp / player.maxHp * 100);
         this.hpBar.style.width = hpPct + '%';
         this.hpText.textContent = `${Math.ceil(player.hp)} / ${player.maxHp}`;
+
+        // Shield bar
+        if (player.shieldMaxHp > 0 && player.shieldActive) {
+            this.shieldBarContainer.classList.remove('hidden');
+            const sPct = Math.max(0, player.shieldHp / player.shieldMaxHp * 100);
+            this.shieldBar.style.width = sPct + '%';
+            this.shieldText.textContent = `Shield: ${Math.ceil(player.shieldHp)} / ${player.shieldMaxHp}`;
+        } else {
+            this.shieldBarContainer.classList.add('hidden');
+        }
 
         // XP bar
         const xpPct = player.xp / player.xpToNext * 100;
@@ -111,31 +136,46 @@ class HUD {
             orbiter: '⚔️',
             missile: '🚀',
             garlic: '🧄',
-            electric: '⚡'
+            electric: '⚡',
+            boomerang_axe: '🪓',
+            ultra_beam: '🔆',
+            electric_orbs: '⚡',
+            shield: '🛡️'
         };
         const weaponColors = {
             starter_gun: '#ffdd00',
             orbiter: '#44ddff',
             missile: '#ffaa00',
             garlic: '#aaff66',
-            electric: '#44ddff'
+            electric: '#44ddff',
+            boomerang_axe: '#ddeeff',
+            ultra_beam: '#80f0ff',
+            electric_orbs: '#a855f7',
+            shield: '#88ccff'
         };
         const weaponLabels = {
             starter_gun: 'GUN',
             orbiter: 'KATANA',
             missile: 'MISSILE',
             garlic: 'GARLIC',
-            electric: 'LIGHTNING'
+            electric: 'LIGHTNING',
+            boomerang_axe: 'AXE',
+            ultra_beam: 'ULTRA BEAM',
+            electric_orbs: 'ELECTRIC ORBS',
+            shield: 'SHIELD'
         };
 
         for (const name of weaponNames) {
             const w = player.weapons[name];
+            if (!w) continue;
             const evo = w.evolved ? ' ★' : '';
             const maxed = w.level >= CONFIG.MAX_WEAPON_LEVEL ? ' MAX' : '';
-            const label = weaponLabels[name] || name.toUpperCase();
+            const label = weaponLabels[name] || (name ? name.toUpperCase() : 'UNKNOWN');
+            const icon = weaponIcons[name] || '❔';
+            const color = weaponColors[name] || '#ffffff';
             html += `<div class="weapon-slot">
-                <span class="weapon-icon" style="color:${weaponColors[name]}">${weaponIcons[name]}</span>
-                <span class="weapon-name" style="color:${weaponColors[name]}">${label}${evo}</span>
+                <span class="weapon-icon" style="color:${color}">${icon}</span>
+                <span class="weapon-name" style="color:${color}">${label}${evo}</span>
                 <span class="weapon-level">Lv.${w.level}${maxed}</span>
             </div>`;
         }
@@ -164,8 +204,6 @@ class HUD {
                 </div>
                 <button id="resume-btn">RESUME</button>
                 <button id="quit-btn">QUIT</button>
-                <br>
-                <button class="hub-btn" onclick="window.location.href='../../index.html'">← HUB</button>
             </div>
         `;
         this.pauseModal.classList.remove('hidden');
@@ -188,6 +226,10 @@ class HUD {
         const upgrades = this._rollUpgrades(player);
         this.newLevelText.textContent = `Level ${player.level} - Choose an upgrade:`;
         this.upgradeOptions.innerHTML = '';
+        const gameTime = player.game ? player.game.gameTime : 0;
+        const minutes = Math.floor(gameTime / 60);
+        const seconds = Math.floor(gameTime % 60);
+        const timeStr = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
 
         for (const upgrade of upgrades) {
             const card = document.createElement('div');
@@ -222,9 +264,18 @@ class HUD {
 
         // Auto-apply random upgrades after a short delay
         const upgradeList = document.getElementById('treasure-upgrade-list');
+        const gameTime = player.game ? player.game.gameTime : 0;
         const available = CONFIG.UPGRADES.filter(u => {
-            if (u.type === 'weapon') return !player.weapons[u.weapon];
-            if (u.type === 'weapon_upgrade') return player.weapons[u.weapon] && player.weapons[u.weapon].level < CONFIG.MAX_WEAPON_LEVEL;
+            if (u.type === 'weapon') {
+                if (player.weapons[u.weapon]) return false;
+                // Gate Ultra Beam to minute 6:00
+                if (u.weapon === 'ultra_beam' && gameTime < CONFIG.ULTRA_BEAM.UNLOCK_TIME) return false;
+                return true;
+            }
+            if (u.type === 'weapon_upgrade') {
+                const cap = this._getWeaponCap(u.weapon);
+                return player.weapons[u.weapon] && player.weapons[u.weapon].level < cap;
+            }
             if (u.type === 'evolution') {
                 return player.weapons[u.weapon] && player.weapons[u.weapon].level >= 5 && !player.weapons[u.weapon].evolved;
             }
@@ -249,24 +300,82 @@ class HUD {
         });
     }
 
-    _rollUpgrades(player) {
-        const available = CONFIG.UPGRADES.filter(u => {
-            if (u.type === 'weapon') return !player.weapons[u.weapon];
-            if (u.type === 'weapon_upgrade') {
-                // Starter gun is always available for upgrades
-                if (u.weapon === 'starter_gun') return player.weapons.starter_gun && player.weapons.starter_gun.level < CONFIG.MAX_WEAPON_LEVEL;
-                return player.weapons[u.weapon] && player.weapons[u.weapon].level < CONFIG.MAX_WEAPON_LEVEL;
-            }
-            if (u.type === 'evolution') {
-                return player.weapons[u.weapon] &&
-                    player.weapons[u.weapon].level >= 5 &&
-                    !player.weapons[u.weapon].evolved;
-            }
-            return true;
-        });
+    _getWeaponCap(weapon) {
+        if (weapon === 'ultra_beam') return CONFIG.ULTRA_BEAM.MAX_LEVEL;
+        if (weapon === 'electric_orbs') return CONFIG.ELECTRIC_ORBS.MAX_LEVEL;
+        return CONFIG.MAX_WEAPON_LEVEL;
+    }
 
-        const shuffled = available.sort(() => Math.random() - 0.5);
-        return shuffled.slice(0, 3);
+    _rollUpgrades(player) {
+        const gameTime = player.game ? player.game.gameTime : 0;
+        const isEarly = gameTime < CONFIG.ESCALATION.START_TIME; // first 6 minutes
+
+        // Build available pool with weight-driven probability
+        const allAvailable = [];
+        for (const u of CONFIG.UPGRADES) {
+            if (u.type === 'weapon') {
+                if (player.weapons[u.weapon]) continue;
+                if (u.weapon === 'ultra_beam' && gameTime < CONFIG.DRAFT_WEIGHTS.ULTRA_BEAM_LOCK) continue;
+                let weight = 1.0;
+                // Katana orbiter is a priority drop early game
+                if (u.weapon === 'orbiter' && isEarly) weight *= CONFIG.DRAFT_WEIGHTS.EARLY_KATANA_BOOST;
+                // Boomerang Axe also valuable early
+                if (u.weapon === 'boomerang_axe' && isEarly) weight *= 1.5;
+                // Duplicate of starter gun (extra weapon drops) weighted down slightly
+                if (u.weapon === 'starter_gun') weight *= 0.4;
+                for (let k = 0; k < Math.ceil(weight * 4); k++) {
+                    allAvailable.push(u);
+                }
+            } else if (u.type === 'weapon_upgrade') {
+                const cap = this._getWeaponCap(u.weapon);
+                if (u.weapon === 'starter_gun') {
+                    if (!player.weapons.starter_gun || player.weapons.starter_gun.level >= cap) continue;
+                } else {
+                    if (!player.weapons[u.weapon] || player.weapons[u.weapon].level >= cap) continue;
+                }
+                let weight = 1.0;
+                // Boost starter gun and katana upgrades early
+                if (u.weapon === 'starter_gun' && isEarly) weight *= CONFIG.DRAFT_WEIGHTS.STARTER_GUN_BOOST;
+                if (u.weapon === 'orbiter' && isEarly) weight *= 1.4;
+                if (u.weapon === 'boomerang_axe' && isEarly) weight *= 1.3;
+                // Reduce less-useful upgrades early to keep draft diverse
+                if (u.weapon === 'garlic' && isEarly) weight *= 0.6;
+                for (let k = 0; k < Math.ceil(weight * 4); k++) {
+                    allAvailable.push(u);
+                }
+            } else if (u.type === 'evolution') {
+                if (!player.weapons[u.weapon] || player.weapons[u.weapon].level < 5 || player.weapons[u.weapon].evolved) continue;
+                allAvailable.push(u);
+            } else if (u.type === 'shield') {
+                // Always offer at least one shield option so player has protection
+                const shieldLevel = player.weapons.shield ? player.weapons.shield.level : 0;
+                if (shieldLevel >= 5) continue; // cap shield at 5 levels
+                let weight = isEarly ? 1.0 : 0.7;
+                for (let k = 0; k < Math.ceil(weight * 4); k++) {
+                    allAvailable.push(u);
+                }
+            } else {
+                // passive: max_hp, speed, regen, armor, etc.
+                allAvailable.push(u);
+            }
+        }
+
+        // Pick 3 unique upgrades
+        const picked = [];
+        const seen = new Set();
+        const pool = allAvailable.slice();
+        // Fisher-Yates partial shuffle
+        for (let i = pool.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+        }
+        for (const upgrade of pool) {
+            if (picked.length >= 3) break;
+            if (seen.has(upgrade.id)) continue;
+            seen.add(upgrade.id);
+            picked.push(upgrade);
+        }
+        return picked;
     }
 
     _applyUpgrade(player, upgrade) {
@@ -285,6 +394,8 @@ class HUD {
             }
         } else if (upgrade.type === 'weapon') {
             player.addWeapon(upgrade.weapon);
+        } else if (upgrade.type === 'shield') {
+            player.addShield();
         } else if (upgrade.type === 'weapon_upgrade') {
             if (upgrade.stat === 'orbiterSpeed') {
                 player.orbiterSpeed += upgrade.value;
@@ -310,13 +421,33 @@ class HUD {
                 player.stSpread = Math.min(CONFIG.STARTER_GUN.MAX_SPREAD, player.stSpread + upgrade.value);
             } else if (upgrade.stat === 'gunPierce') {
                 player.stPierce += upgrade.value;
+            } else if (upgrade.stat === 'axeCount') {
+                player.axeCount = Math.min(CONFIG.BOOMERANG_AXE.MAX_COUNT, player.axeCount + upgrade.value);
+            } else if (upgrade.stat === 'axeDamage') {
+                player.axeDamage += upgrade.value;
+            } else if (upgrade.stat === 'beamWidth') {
+                player.ultraBeam.beamWidth += CONFIG.ULTRA_BEAM.BEAM_WIDTH_PER_LEVEL;
+            } else if (upgrade.stat === 'beamDamage') {
+                player.ultraBeam.damagePerTick += CONFIG.ULTRA_BEAM.DAMAGE_PER_TICK_PER_LEVEL;
+                player.ultraBeam.maxCooldown = Math.max(2, player.ultraBeam.maxCooldown - CONFIG.ULTRA_BEAM.COOLDOWN_REDUCTION_PER_LEVEL);
+                const tps = CONFIG.ULTRA_BEAM.TICKS_PER_SECOND_BASE +
+                    (player.ultraBeam.level - 1) * CONFIG.ULTRA_BEAM.TICKS_PER_SECOND_PER_LEVEL +
+                    upgrade.value;
+                player.ultraBeam.tickInterval = 1 / tps;
             }
-            // Increment weapon level if applicable
+            // Increment weapon level (respects per-weapon cap)
             if (upgrade.weapon && player.weapons[upgrade.weapon]) {
+                const cap = this._getWeaponCap(upgrade.weapon);
                 player.weapons[upgrade.weapon].level = Math.min(
                     player.weapons[upgrade.weapon].level + 1,
-                    CONFIG.MAX_WEAPON_LEVEL
+                    cap
                 );
+                if (upgrade.weapon === 'boomerang_axe') {
+                    player.axeCount = boomerangAxeCount(player.weapons.boomerang_axe.level);
+                }
+                if (upgrade.weapon === 'ultra_beam') {
+                    player.ultraBeam.setLevel(player.weapons.ultra_beam.level);
+                }
             }
         } else if (upgrade.type === 'evolution') {
             player.weapons[upgrade.weapon].evolved = true;
@@ -334,5 +465,38 @@ class HUD {
             Bosses Defeated: ${player.game.bossesSpawned - (player.game.currentBoss ? 1 : 0)}
         `;
         this.gameOverModal.classList.remove('hidden');
+    }
+
+    showVictory(player, gameTime) {
+        const mins = Math.floor(gameTime / 60);
+        const secs = Math.floor(gameTime % 60);
+        // Build weapon list
+        const weaponList = Object.keys(player.weapons).map(w => {
+            const lvl = player.weapons[w].level;
+            const cap = this._getWeaponCap(w);
+            const names = {
+                starter_gun: 'Starter Gun',
+                orbiter: 'Katana Orbiter',
+                missile: 'Magic Missile',
+                garlic: 'Garlic Aura',
+                electric: 'Electric Shock',
+                boomerang_axe: 'Boomerang Axe',
+                ultra_beam: 'Ultra Beam',
+                electric_orbs: 'Electric Orbs',
+                shield: 'Durable Shield'
+            };
+            return `${names[w] || w}: Lv ${lvl}${lvl >= cap ? ' (MAX)' : ''}`;
+        }).join('<br>');
+
+        this.victoryStats.innerHTML = `
+            <div class="victory-row"><span>Final Time:</span> <strong>${String(mins).padStart(2,'0')}:${String(secs).padStart(2,'0')}</strong></div>
+            <div class="victory-row"><span>Total Kills:</span> <strong>${player.kills}</strong></div>
+            <div class="victory-row"><span>Gold Earned:</span> <strong>${player.gold}</strong></div>
+            <div class="victory-row"><span>Player Level:</span> <strong>Lv ${player.level}</strong></div>
+            <div class="victory-row"><span>Bosses Defeated:</span> <strong>6 / 6</strong></div>
+            <div class="victory-section-title">Final Weapon Build</div>
+            <div class="victory-build">${weaponList}</div>
+        `;
+        this.victoryModal.classList.remove('hidden');
     }
 }

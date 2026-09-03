@@ -14,10 +14,15 @@ class Game {
         this.monolithPool = new ObjectPool(() => new Monolith(), CONFIG.POOL_SIZES.MONOLITH, CONFIG.POOL_SIZES.MONOLITH);
         this.treasurePool = new ObjectPool(() => new TreasureChest(), CONFIG.POOL_SIZES.TREASURE, CONFIG.POOL_SIZES.TREASURE);
         this.shadowClonePool = new ObjectPool(() => new ShadowClone(), CONFIG.POOL_SIZES.SHADOW_CLONE, CONFIG.POOL_SIZES.SHADOW_CLONE);
+        this.healthPool = new ObjectPool(() => new HealthPickup(), 100, 100);
 
         // Spatial hash grids
         this.enemyGrid = new SpatialHashGrid(CONFIG.CELL_SIZE);
         this.gemGrid = new SpatialHashGrid(CONFIG.CELL_SIZE);
+        this.playerShieldGrid = new SpatialHashGrid(CONFIG.CELL_SIZE);
+
+        // Reusable synthetic shield hitbox objects (Katana blades + Aura barrier)
+        this._shieldHitboxes = [];
 
         // Game state
         this.state = 'menu';
@@ -57,6 +62,7 @@ class Game {
 
         // Input handlers
         this._setupInput();
+        this._setupTouch();
 
         // Start render loop
         this.lastTime = performance.now();
@@ -64,8 +70,22 @@ class Game {
     }
 
     _resizeCanvas() {
-        this.canvas.width = Math.min(window.innerWidth, CONFIG.CANVAS_WIDTH);
-        this.canvas.height = Math.min(window.innerHeight, CONFIG.CANVAS_HEIGHT);
+        // Use full window dimensions - canvas pixel buffer = visible CSS size
+        // This keeps the hero visible at viewport center without aspect letterboxing
+        const w = Math.max(320, window.innerWidth || document.documentElement.clientWidth);
+        const h = Math.max(240, window.innerHeight || document.documentElement.clientHeight);
+        this.canvas.width = w;
+        this.canvas.height = h;
+
+        // Apply CSS sizing to keep canvas stretched to viewport
+        this.canvas.style.width = w + 'px';
+        this.canvas.style.height = h + 'px';
+        this.canvas.style.maxWidth = '100vw';
+        this.canvas.style.maxHeight = '100vh';
+        this.canvas.style.display = 'block';
+        this.canvas.style.position = 'absolute';
+        this.canvas.style.left = '0';
+        this.canvas.style.top = '0';
     }
 
     _setupInput() {
@@ -118,6 +138,30 @@ class Game {
                 // Click to start from menu
             }
         });
+
+        // Mobile / touch input setup
+        this._setupTouch();
+    }
+
+    _setupTouch() {
+        // Invisible context-aware touch handler
+        if (typeof TouchHandler === 'undefined') return;
+        // Create a stable proxy that always reads the current player's touchInput
+        const proxy = {
+            _game: this,
+            get touchInput() {
+                return this._game.player ? this._game.player.touchInput : { x: 0, y: 0, active: false, aimX: 0, aimY: 0 };
+            },
+            set touchInput(v) { /* no-op; player owns the state */ },
+            onTap() {
+                if (this._game.state !== 'playing' || !this._game.player) return;
+                this._game.player.onTap();
+            }
+        };
+        this.touchHandler = new TouchHandler(this.canvas, proxy);
+        if (this.touchHandler.isSupported()) {
+            this.touchHandler.enable();
+        }
     }
 
     start() {
@@ -139,9 +183,13 @@ class Game {
         this.monolithPool.clear();
         this.treasurePool.clear();
         this.shadowClonePool.clear();
+        this.healthPool.clear();
 
         this.player = new Player(this);
         this._spawnMonoliths();
+
+        // Center camera on the freshly created player
+        this._updateCamera();
     }
 
     restart() { this.start(); }
@@ -151,6 +199,15 @@ class Game {
     gameOver() {
         this.state = 'gameover';
         this.hud.showGameOver(this.player, this.gameTime);
+    }
+
+    onFinalBossDefeated() {
+        // Triggered when Boss #6 dies at minute 36 - show victory screen
+        this.state = 'victory';
+        this.pause();
+        if (this.hud && typeof this.hud.showVictory === 'function') {
+            this.hud.showVictory(this.player, this.gameTime);
+        }
     }
 
     triggerLevelUp() {
@@ -193,14 +250,19 @@ class Game {
     }
 
     _loop() {
-        const now = performance.now();
-        const dt = Math.min((now - this.lastTime) / 1000, 0.05);
-        this.lastTime = now;
+        try {
+            const now = performance.now();
+            const dt = Math.min((now - this.lastTime) / 1000, 0.05);
+            this.lastTime = now;
 
-        if (this.state === 'playing') {
-            this._update(dt);
+            if (this.state === 'playing' && this.player) {
+                this._update(dt);
+            }
+            this._render();
+        } catch (err) {
+            // Log but keep loop alive so the player remains visible
+            console.error('[BulletHeaven] Loop error:', err);
         }
-        this._render();
         requestAnimationFrame(() => this._loop());
     }
 
@@ -284,6 +346,9 @@ class Game {
 
         // Update treasure chests
         this._updateTreasures(dt);
+
+        // Update health pickups
+        this._updateHealthPickups(dt);
 
         // Update shadow clones
         this._updateShadowClones(dt);
@@ -413,6 +478,7 @@ class Game {
     _rebuildGrids() {
         this.enemyGrid.clear();
         this.gemGrid.clear();
+        this.playerShieldGrid.clear();
 
         const enemies = this.enemyPool.active;
         for (let i = 0; i < enemies.length; i++) {
@@ -427,13 +493,60 @@ class Game {
                 this.gemGrid.insert(gems[i]);
             }
         }
+
+        // Populate shield hitboxes (Katana blades + Aura barrier) for enemy shot blocking
+        this._populatePlayerShieldHitboxes();
+    }
+
+    _populatePlayerShieldHitboxes() {
+        if (!this.player) return;
+        const player = this.player;
+        const boxes = this._shieldHitboxes;
+        boxes.length = 0;
+
+        // Katana blade hitboxes
+        if (player.weapons && player.weapons.orbiter && player.orbiterCount > 0) {
+            const bladeR = 18 + CONFIG.KATANA.HIT_RADIUS_BONUS;
+            for (let i = 0; i < player.orbiterCount; i++) {
+                const angle = player.orbiterAngle + (Math.PI * 2 / player.orbiterCount) * i;
+                const bx = player.x + Math.cos(angle) * player.orbiterRange;
+                const by = player.y + Math.sin(angle) * player.orbiterRange;
+                boxes.push({ x: bx, y: by, radius: bladeR, active: true, kind: 'katana' });
+            }
+        }
+
+        // Electric Orbs hitboxes (also block Spewer shots)
+        if (player.electricOrbs && player.electricOrbs.active) {
+            const orbs = player.electricOrbs.getOrbHitboxes();
+            for (let i = 0; i < orbs.length; i++) {
+                boxes.push(orbs[i]);
+            }
+        }
+
+        // Garlic Aura barrier (synthetic ring; if a Spewer shot enters the ring it is destroyed)
+        if (player.weapons && player.weapons.garlic && player.garlicAura && player.garlicAura.active) {
+            const auraR = player.garlicAura.radius;
+            boxes.push({
+                x: player.x,
+                y: player.y,
+                radius: auraR,
+                active: true,
+                kind: 'aura'
+            });
+        }
+
+        // Insert all into spatial hash for O(1) local queries
+        for (let i = 0; i < boxes.length; i++) {
+            this.playerShieldGrid.insert(boxes[i]);
+        }
     }
 
     _updateCamera() {
+        if (!this.player) return;
         this.camX = this.player.x - this.canvas.width / 2;
         this.camY = this.player.y - this.canvas.height / 2;
-        this.camX = Math.max(0, Math.min(CONFIG.WORLD_WIDTH - this.canvas.width, this.camX));
-        this.camY = Math.max(0, Math.min(CONFIG.WORLD_HEIGHT - this.canvas.height, this.camY));
+        this.camX = Math.max(0, Math.min(Math.max(0, CONFIG.WORLD_WIDTH - this.canvas.width), this.camX));
+        this.camY = Math.max(0, Math.min(Math.max(0, CONFIG.WORLD_HEIGHT - this.canvas.height), this.camY));
     }
 
     _updateEnemies(dt) {
@@ -525,13 +638,97 @@ class Game {
                     p.target = this.player._findNearestEnemy(this.enemyGrid, 400);
                 }
             } else if (p.type === 'enemy_shot') {
-                // Enemy projectile hitting player
+                // Spewer / enemy projectile: check player defensive layers FIRST
+                // (Katana blades + Aura barrier) before testing the player hitbox.
+                let blocked = false;
+                let blockKind = null;
+                let blockX = p.x;
+                let blockY = p.y;
+
+                const queryResult = this._queryResult;
+                this.playerShieldGrid.queryLocal(p.x, p.y, queryResult);
+
+                // Post-10min partial shield penetration: 30% of enemy projectiles bypass defenses
+                // (visual cue on the projectile itself via isPenetrating flag)
+                const isPost10Min = this.gameTime >= CONFIG.POST_10MIN_BUFF.START_TIME;
+                if (isPost10Min && !p.isPenetrating) {
+                    if (Math.random() < CONFIG.POST_10MIN_BUFF.PENETRATION_CHANCE) {
+                        p.isPenetrating = true;
+                    }
+                }
+
+                // Penetrating projectiles skip the Katana/Aura block check entirely
+                if (!p.isPenetrating) {
+                    for (let j = 0; j < queryResult.length; j++) {
+                        const h = queryResult[j];
+                        if (!h.active) continue;
+                        const dx = h.x - p.x;
+                        const dy = h.y - p.y;
+                        const rsum = h.radius + p.radius;
+                        if (dx * dx + dy * dy < rsum * rsum) {
+                            blocked = true;
+                            blockKind = h.kind;
+                            blockX = (p.x + h.x) * 0.5;
+                            blockY = (p.y + h.y) * 0.5;
+                            break;
+                        }
+                    }
+
+                    if (blocked) {
+                        // Spark particles at impact point
+                        const sparkCount = blockKind === 'aura' ? 8 : 5;
+                        for (let s = 0; s < sparkCount; s++) {
+                            const p2 = this.particlePool.acquire();
+                            if (p2) p2.init(blockX, blockY, blockKind === 'aura' ? '#88ddff' : '#aaccff');
+                        }
+                        // Aura barrier triggers an edge ripple flash at the impact angle
+                        if (blockKind === 'aura' && this.player && this.player.garlicAura) {
+                            this.player.garlicAura.triggerRipple(blockX, blockY, this.player);
+                        }
+                        p.active = false;
+                        break;
+                    }
+                } else {
+                    // Penetrating projectile passes through outer defenses;
+                    // still create a faint warning spark on entry to alert the player
+                    // (but only once per projectile, gated by age)
+                    if (!p._penSparkEmitted && this.player) {
+                        const pdx = p.x - this.player.x;
+                        const pdy = p.y - this.player.y;
+                        if (pdx * pdx + pdy * pdy < 90 * 90) {
+                            p._penSparkEmitted = true;
+                            for (let s = 0; s < 3; s++) {
+                                const sp = this.particlePool.acquire();
+                                if (sp) sp.init(p.x, p.y, '#ff4444');
+                            }
+                        }
+                    }
+                }
+
+                // No shield block - now test direct hit on the player
                 const dx = this.player.x - p.x;
                 const dy = this.player.y - p.y;
                 const distSq = dx * dx + dy * dy;
                 if (distSq < (this.player.radius + p.radius) * (this.player.radius + p.radius)) {
                     this.player.takeDamage(p.damage);
                     p.active = false;
+                }
+            } else if (p.type === 'axe') {
+                // Boomerang axe: hits enemies twice (outbound + inbound) using separate hit sets
+                const hitSet = p.axeState === 'outbound' ? p.axeHitOutbound : p.axeHitInbound;
+                const queryResult = this._queryResult;
+                this.enemyGrid.queryLocal(p.x, p.y, queryResult);
+
+                for (let j = 0; j < queryResult.length; j++) {
+                    const e = queryResult[j];
+                    if (!e.active || hitSet.has(e)) continue;
+
+                    const dx = e.x - p.x;
+                    const dy = e.y - p.y;
+                    if (dx * dx + dy * dy < (e.radius + p.radius) * (e.radius + p.radius)) {
+                        e.takeDamage(p.damage, this.player);
+                        hitSet.add(e);
+                    }
                 }
             }
         }
@@ -597,21 +794,37 @@ class Game {
         }
     }
 
+    _updateHealthPickups(dt) {
+        const pickups = this.healthPool.active;
+        for (let i = pickups.length - 1; i >= 0; i--) {
+            const h = pickups[i];
+            if (!h.active) {
+                this.healthPool.release(h);
+                continue;
+            }
+            h.update(dt, this.player);
+        }
+    }
+
     _render() {
         const ctx = this.ctx;
         const w = this.canvas.width;
         const h = this.canvas.height;
 
+        // Always clear with the floor color
         ctx.fillStyle = '#1a1a2e';
         ctx.fillRect(0, 0, w, h);
 
-        if (this.state === 'menu') {
+        if (this.state === 'menu' || !this.player) {
             this._renderBackgroundGrid(ctx);
             return;
         }
 
+        // Apply ultra beam screen shake
+        const shake = (this.player && this.player.ultraBeam) ? this.player.ultraBeam.getShakeOffset() : { x: 0, y: 0 };
+
         ctx.save();
-        ctx.translate(-this.camX, -this.camY);
+        ctx.translate(-this.camX + shake.x, -this.camY + shake.y);
 
         this._renderFloor(ctx);
 
@@ -625,6 +838,12 @@ class Game {
         const treasures = this.treasurePool.active;
         for (let i = 0; i < treasures.length; i++) {
             if (treasures[i].active) treasures[i].draw(ctx);
+        }
+
+        // Draw health pickups
+        const pickups = this.healthPool.active;
+        for (let i = 0; i < pickups.length; i++) {
+            if (pickups[i].active) pickups[i].draw(ctx);
         }
 
         // Draw gems
@@ -658,8 +877,11 @@ class Game {
         }
 
         // Draw player
-        if (this.player) {
-            this.player.draw(ctx);
+        this.player.draw(ctx);
+
+        // Draw ultra beam (on top of everything)
+        if (this.player && this.player.ultraBeam && this.player.ultraBeam.active) {
+            this.player.ultraBeam.draw(ctx);
         }
 
         ctx.restore();
@@ -725,6 +947,19 @@ class Game {
     }
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-    window.game = new Game();
-});
+function _initGame() {
+    if (window.__bulletHeavenStarted) return;
+    window.__bulletHeavenStarted = true;
+    try {
+        window.game = new Game();
+    } catch (err) {
+        console.error('[BulletHeaven] Failed to start:', err);
+    }
+}
+
+if (document.readyState === 'loading') {
+    window.addEventListener('DOMContentLoaded', _initGame);
+} else {
+    // DOM already parsed - start immediately
+    _initGame();
+}

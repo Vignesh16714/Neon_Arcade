@@ -16,6 +16,7 @@ class Enemy {
         this.color = '#cc4444';
         this.hitFlash = 0;
         this.stunTimer = 0;
+        this.isStunned = false;
         this.isBoss = false;
         this.isElite = false;
         this.bossIndex = -1;
@@ -38,6 +39,7 @@ class Enemy {
         this.type = type;
         this.hitFlash = 0;
         this.stunTimer = 0;
+        this.isStunned = false;
         this.contactDamageTimer = 0;
         this.chargerState = 'idle';
         this.chargerTimer = 0;
@@ -84,6 +86,22 @@ class Enemy {
             this.damage = Math.floor(stats.damage * difficultyScale);
             this.xpValue = stats.xp;
             this.color = stats.color;
+
+            // Post-6min contact damage nerf: 50% reduction for normal enemies
+            const isPost6Min = player && player.game && player.game.gameTime >= CONFIG.ESCALATION.START_TIME;
+            const isNormalType = ['walker', 'runner', 'brute', 'swarmer', 'spewer', 'phaser', 'charger'].includes(type);
+            if (isPost6Min && isNormalType && !this.isElite) {
+                this.damage = Math.floor(this.damage * CONFIG.ESCALATION.POST_6MIN_DAMAGE_MULT);
+            }
+
+            // Post-10min enemy stat buff: +40% HP, +20% movement speed
+            // Keeps pressure on the hero's perimeter as their DPS ramps up
+            const isPost10Min = player && player.game && player.game.gameTime >= CONFIG.POST_10MIN_BUFF.START_TIME;
+            if (isPost10Min && isNormalType) {
+                this.hp = Math.floor(this.hp * CONFIG.POST_10MIN_BUFF.HP_MULT);
+                this.maxHp = this.hp;
+                this.speed = this.speed * CONFIG.POST_10MIN_BUFF.SPEED_MULT;
+            }
 
             // Type-specific properties
             if (type === 'phaser') {
@@ -136,6 +154,11 @@ class Enemy {
             }
             player.gold += 100 + this.bossIndex * 50;
             player.addXp(this.xpValue);
+
+            // Final boss (Boss #6 at minute 36) triggers victory
+            if (this.bossIndex === CONFIG.BOSS.FINAL_BOSS_INDEX && player.game) {
+                player.game.onFinalBossDefeated();
+            }
         }
 
         // Elite chance to drop shadow clone power-up
@@ -143,18 +166,26 @@ class Enemy {
             player.game.spawnShadowClone();
         }
 
-        // Drop XP gem(s)
+        // Drop XP gem(s) - time-based tier system
         const gemCount = this.isBoss ? 5 : (this.isElite ? 3 : 1);
+        const gt = player.game ? player.game.gameTime : 0;
+        const tier = getGemTierForTime(gt);
+
         for (let i = 0; i < gemCount; i++) {
+            // Standard tier sometimes swaps to yellow for variety
+            let tierName = tier.name;
+            if (tierName === 'green' && Math.random() < 0.3) tierName = 'yellow';
             const gem = player.game.gemPool.acquire();
             if (gem) {
                 const offsetAngle = (Math.PI * 2 * i) / gemCount + Math.random() * 0.5;
-                const offsetDist = this.isElite ? 30 : 20;
+                const offsetDist = this.isElite ? 30 : (this.isBoss ? 32 : 20);
+                const xp = Math.max(1, Math.ceil(this.xpValue * tier.xpMult / gemCount));
                 gem.init(
                     this.x + Math.cos(offsetAngle) * offsetDist,
                     this.y + Math.sin(offsetAngle) * offsetDist,
-                    Math.ceil(this.xpValue / gemCount),
-                    Math.min(3, this.isElite ? 2 : (this.isBoss ? 3 : 0))
+                    xp,
+                    tierName,
+                    0
                 );
             }
         }
@@ -167,19 +198,38 @@ class Enemy {
                 p.init(this.x, this.y, this.isBoss ? '#ff4400' : (this.isElite ? '#ffdd00' : this.color));
             }
         }
+
+        // Health pickup drop (more frequent 2:00-4:00)
+        if (!this.isBoss && player.game) {
+            const gt = player.game.gameTime;
+            const inEarlyWindow = gt >= CONFIG.HEALTH_PICKUP.EARLY_GAME_START &&
+                                  gt <= CONFIG.HEALTH_PICKUP.EARLY_GAME_END;
+            const dropChance = CONFIG.HEALTH_PICKUP.DROP_CHANCE *
+                (inEarlyWindow ? CONFIG.HEALTH_PICKUP.EARLY_GAME_DROP_MULT : 1);
+            if (Math.random() < dropChance && player.game.healthPool) {
+                const hp = player.game.healthPool.acquire();
+                if (hp) {
+                    hp.init(this.x + (Math.random() - 0.5) * 16, this.y + (Math.random() - 0.5) * 16);
+                }
+            }
+        }
     }
 
     update(dt, player, grid) {
         if (this.hitFlash > 0) this.hitFlash -= dt;
 
-        // Stun check
+        // Stun check (paralysis from Electric orbs / Shock / Storm)
         if (this.stunTimer > 0) {
             this.stunTimer -= dt;
-            this.vx *= 0.85;
-            this.vy *= 0.85;
+            this.isStunned = true;
+            // Halt movement vector
+            this.vx *= 0.7;
+            this.vy *= 0.7;
             this.x += this.vx * dt * 20;
             this.y += this.vy * dt * 20;
             return;
+        } else {
+            this.isStunned = false;
         }
 
         switch (this.type) {

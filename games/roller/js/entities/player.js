@@ -46,6 +46,12 @@ class Player {
         this.mouseWorldX = 0;
         this.mouseWorldY = 0;
 
+        // Touch analog input (populated by TouchHandler)
+        this.touchInput = { x: 0, y: 0, active: false, aimX: 0, aimY: 0 };
+
+        // Whether touch input is currently driving movement (suppresses mouse fallback aim)
+        this.touchDriving = false;
+
         // Other weapons (unlocked via upgrades)
         this.missileTimer = 0;
         this.orbiterAngle = 0;
@@ -65,20 +71,149 @@ class Player {
 
         // Active lightning bolts for rendering
         this.lightningBolts = [];
+
+        // Boomerang Axe
+        this.axeTimer = 0;
+        this.axeCount = CONFIG.BOOMERANG_AXE.BASE_COUNT;
+        this.axeDamage = CONFIG.BOOMERANG_AXE.BASE_DAMAGE;
+
+        // Ultra Beam
+        this.ultraBeam = new UltraBeam();
+        this.ultraBeam.setLevel(1);
+
+        // Electric Orbs weapon
+        this.electricOrbs = new ElectricOrbs();
+        this.electricOrbs.setLevel(1);
+
+        // Durable Shield - absorbs damage before HP
+        this.shieldHp = 0;
+        this.shieldMaxHp = 0;
+        this.shieldRegenTimer = 0;
+        this.shieldActive = false;
+
+        // Mastery flags (set true when scheduled time is reached)
+        this.katanaMastery = false;
+        this.garlicMastery = false;
+        this.stormMastery = false;
+
+        // Active floating damage numbers
+        this.damageNumbers = [];
+
+        // Time-based damage scaling tracking
+        this._lastTimeBasedDmg = 1.0;
     }
 
     addWeapon(name) {
         if (this.weapons[name]) {
-            this.weapons[name].level = Math.min(this.weapons[name].level + 1, CONFIG.MAX_WEAPON_LEVEL);
+            // Use specific cap for Ultra Beam (5), otherwise MAX_WEAPON_LEVEL (20)
+            const cap = (name === 'ultra_beam') ? CONFIG.ULTRA_BEAM.MAX_LEVEL : CONFIG.MAX_WEAPON_LEVEL;
+            this.weapons[name].level = Math.min(this.weapons[name].level + 1, cap);
         } else {
             this.weapons[name] = { level: 1 };
             if (name === 'garlic') {
                 this.garlicAura.active = true;
             }
+            if (name === 'ultra_beam') {
+                this.ultraBeam.setLevel(1);
+            }
         }
         if (name === 'orbiter') {
             this.orbiterCount = katanaBladeCount(this.weapons.orbiter.level);
         }
+        if (name === 'boomerang_axe') {
+            this.axeCount = boomerangAxeCount(this.weapons.boomerang_axe.level);
+        }
+        if (name === 'ultra_beam') {
+            this.ultraBeam.setLevel(this.weapons.ultra_beam.level);
+        }
+    }
+
+    addShield() {
+        // Durable shield upgrade: increases max capacity and refills
+        const level = (this.weapons.shield ? this.weapons.shield.level : 0) + 1;
+        this.weapons.shield = { level };
+        this.shieldMaxHp = CONFIG.SHIELD.BASE_MAX_HP + (level - 1) * CONFIG.SHIELD.MAX_HP_PER_LEVEL;
+        this.shieldHp = this.shieldMaxHp;
+        this.shieldActive = true;
+        this.shieldRegenTimer = 0;
+    }
+
+    // Roll a critical hit and return true/false based on time-based crit chance
+    rollCrit() {
+        if (!this.game) return false;
+        return Math.random() < getCritChance(this.game.gameTime);
+    }
+
+    // Calculate time-aware damage multiplier
+    getDamageScale() {
+        return this._lastTimeBasedDmg || 1.0;
+    }
+
+    // Spawn a floating damage number (used after applying damage to enemies)
+    spawnDamageNumber(x, y, amount, isCrit = false) {
+        this.damageNumbers.push({
+            x, y,
+            text: Math.ceil(amount).toString(),
+            isCrit,
+            life: CONFIG.DAMAGE_NUMBERS.LIFETIME,
+            maxLife: CONFIG.DAMAGE_NUMBERS.LIFETIME
+        });
+    }
+
+    // Storm Mastery: chain lightning that hits the largest nearby enemy cluster
+    // Strictly capped to 6-10 enemies per strike
+    _fireStormMastery(grid) {
+        if (!grid) return;
+        const dmgMult = this.getBuffMultiplier('damage');
+        const damage = (CONFIG.ELECTRIC.BASE_DAMAGE + 4) * dmgMult * this.getDamageScale();
+        const result = [];
+        grid.query(this.x, this.y, 800, result);
+        if (result.length === 0) return;
+        // Pick nearest enemies as chain targets, strictly capped to [MIN, MAX] range
+        const minChain = CONFIG.MASTERY.STORM_MIN_CHAIN;
+        const maxChain = CONFIG.MASTERY.STORM_MAX_CHAIN;
+        const targetCount = Math.min(maxChain, Math.max(minChain, result.length));
+        const sorted = result
+            .filter(e => e.active)
+            .map(e => {
+                const dx = e.x - this.x;
+                const dy = e.y - this.y;
+                return { e, d2: dx * dx + dy * dy };
+            })
+            .sort((a, b) => a.d2 - b.d2)
+            .slice(0, targetCount);
+        if (sorted.length === 0) return;
+        const boltPoints = [{ x: this.x, y: this.y }];
+        for (const t of sorted) {
+            t.e.takeDamage(damage, this);
+            // Stun struck targets briefly for stylistic effect
+            t.e.stunTimer = 0.4;
+            boltPoints.push({ x: t.e.x, y: t.e.y });
+        }
+        this.lightningBolts.push({
+            points: boltPoints,
+            life: 0.3,
+            maxLife: 0.3,
+            color: '#a855f7'
+        });
+    }
+
+    // Quick tap = execute dash in current movement direction (or facing direction)
+    onTap() {
+        if (!this.game) return;
+        // Trigger dash with current velocity, or last movement angle
+        let dx = 0, dy = 0;
+        if (this.touchInput && this.touchInput.active) {
+            dx = this.touchInput.x;
+            dy = this.touchInput.y;
+        } else if (this._lastMoveAngle !== undefined) {
+            dx = Math.cos(this._lastMoveAngle);
+            dy = Math.sin(this._lastMoveAngle);
+        } else if (this.vx !== 0 || this.vy !== 0) {
+            dx = this.vx;
+            dy = this.vy;
+        }
+        this.dash(dx, dy);
     }
 
     applyBuff(type, multiplier, duration) {
@@ -114,9 +249,25 @@ class Player {
 
     takeDamage(amount) {
         if (this.isDashing || this.invincibleTimer > 0) return;
-        const dmg = Math.max(1, amount - this.armor);
-        this.hp -= dmg;
+        let dmg = Math.max(1, amount - this.armor);
         this.invincibleTimer = CONFIG.PLAYER.INVINCIBILITY_FRAMES;
+
+        // Shield absorbs damage first
+        if (this.shieldActive && this.shieldHp > 0) {
+            if (dmg <= this.shieldHp) {
+                this.shieldHp -= dmg;
+                dmg = 0;
+            } else {
+                dmg -= this.shieldHp;
+                this.shieldHp = 0;
+            }
+            this.shieldRegenTimer = CONFIG.SHIELD.REGEN_DELAY;
+            if (this.shieldHp <= 0) this.shieldActive = false;
+        }
+
+        if (dmg > 0) {
+            this.hp -= dmg;
+        }
         if (this.hp <= 0) {
             this.hp = 0;
             this.game.gameOver();
@@ -150,6 +301,14 @@ class Player {
             }
         }
 
+        // Shield regen
+        if (this.shieldActive && this.shieldMaxHp > 0) {
+            this.shieldRegenTimer -= dt;
+            if (this.shieldRegenTimer <= 0 && this.shieldHp < this.shieldMaxHp) {
+                this.shieldHp = Math.min(this.shieldMaxHp, this.shieldHp + CONFIG.SHIELD.REGEN_RATE * dt);
+            }
+        }
+
         // Lightning bolt animations
         for (let i = this.lightningBolts.length - 1; i >= 0; i--) {
             this.lightningBolts[i].life -= dt;
@@ -161,6 +320,31 @@ class Player {
         // Regeneration
         if (this.regen > 0 && this.hp < this.maxHp) {
             this.hp = Math.min(this.maxHp, this.hp + this.regen * dt);
+        }
+
+        // Early-game passive regen 2:00-4:00
+        if (this.game && this.game.gameTime >= CONFIG.PLAYER.EARLY_REGEN_START &&
+            this.game.gameTime <= CONFIG.PLAYER.EARLY_REGEN_END &&
+            this.hp < this.maxHp) {
+            this.hp = Math.min(this.maxHp, this.hp + CONFIG.PLAYER.EARLY_REGEN_RATE * dt);
+        }
+
+        // Mastery unlocks (one-time, scheduled by game time)
+        if (this.game) {
+            const t = this.game.gameTime;
+            if (!this.katanaMastery && t >= CONFIG.MASTERY.KATANA_TIME) this.katanaMastery = true;
+            if (!this.garlicMastery && t >= CONFIG.MASTERY.GARLIC_TIME) this.garlicMastery = true;
+            if (!this.stormMastery && t >= CONFIG.MASTERY.STORM_TIME) this.stormMastery = true;
+            // Time-based hero damage scaling
+            this._lastTimeBasedDmg = getHeroDamageScale(t);
+        }
+
+        // Floating damage numbers
+        for (let i = this.damageNumbers.length - 1; i >= 0; i--) {
+            const d = this.damageNumbers[i];
+            d.life -= dt;
+            d.y -= dt * CONFIG.DAMAGE_NUMBERS.RISE_DISTANCE;
+            if (d.life <= 0) this.damageNumbers.splice(i, 1);
         }
 
         // Dash state
@@ -175,16 +359,33 @@ class Player {
         } else {
             let moveX = 0;
             let moveY = 0;
+
+            // Keyboard input
             if (input.up) moveY -= 1;
             if (input.down) moveY += 1;
             if (input.left) moveX -= 1;
             if (input.right) moveX += 1;
+
+            // Touch analog input (overrides keyboard when active)
+            let touchActive = false;
+            if (this.touchInput && this.touchInput.active) {
+                moveX = this.touchInput.x;
+                moveY = this.touchInput.y;
+                touchActive = true;
+                this.touchDriving = true;
+            } else if (this.touchDriving) {
+                // Was driving but just released - clear it
+                this.touchDriving = false;
+            }
 
             if (moveX !== 0 || moveY !== 0) {
                 const norm = Vec.normalize(moveX, moveY);
                 const speedMult = this.getBuffMultiplier('speed');
                 this.vx = norm.x * this.speed * speedMult;
                 this.vy = norm.y * this.speed * speedMult;
+                if (touchActive) {
+                    this._lastMoveAngle = Math.atan2(this.vy, this.vx);
+                }
             } else {
                 this.vx = 0;
                 this.vy = 0;
@@ -228,12 +429,24 @@ class Player {
         if (this.weapons.orbiter) {
             const level = this.weapons.orbiter.level;
             const evo = this.weapons.orbiter.evolved;
-            this.orbiterCount = katanaBladeCount(level) + (evo ? 4 : 0);
-            this.orbiterRange = CONFIG.KATANA.BASE_RANGE + level * CONFIG.KATANA.RANGE_PER_LEVEL;
-            const orbiterDmg = (this.orbiterDamage + (level - 1) * CONFIG.KATANA.DAMAGE_PER_LEVEL) * dmgMult * (evo ? 2 : 1);
+            // Sword Mastery: tight, non-expanded range (close-quarters combat)
+            // +2 extra blade density and permanent critical damage
+            const rangeMult = CONFIG.MASTERY.KATANA_RANGE_MULT;
+            const masteryExtra = this.katanaMastery ? CONFIG.MASTERY.KATANA_MASTERY_EXTRA_BLADES : 0;
+            this.orbiterCount = katanaBladeCount(level) + (evo ? 4 : 0) + masteryExtra;
+            this.orbiterRange = (CONFIG.KATANA.BASE_RANGE + level * CONFIG.KATANA.RANGE_PER_LEVEL) * rangeMult;
+            let orbiterDmg = (this.orbiterDamage + (level - 1) * CONFIG.KATANA.DAMAGE_PER_LEVEL) * dmgMult * (evo ? 2 : 1);
+            // Sword Mastery: permanent critical damage (3x)
+            if (this.katanaMastery) {
+                orbiterDmg *= 1.5; // partial crit-like damage boost on every hit
+            }
+            orbiterDmg *= this.getDamageScale(); // time-based scaling
 
             this.orbiterAngle += this.orbiterSpeed * dt;
 
+            const hitR = 14 + CONFIG.KATANA.HIT_RADIUS_BONUS + (this.katanaMastery ? 4 : 0);
+            // Track per-blade hit accumulator to throttle floating numbers (avoid spam every frame)
+            if (!this._katanaHitAccum) this._katanaHitAccum = new Float32Array(this.orbiterCount);
             for (let i = 0; i < this.orbiterCount; i++) {
                 const angle = this.orbiterAngle + (Math.PI * 2 / this.orbiterCount) * i;
                 const ox = this.x + Math.cos(angle) * this.orbiterRange;
@@ -246,8 +459,13 @@ class Player {
                     if (!e.active) continue;
                     const dx = e.x - ox;
                     const dy = e.y - oy;
-                    if (dx * dx + dy * dy < (e.radius + 14) * (e.radius + 14)) {
+                    if (dx * dx + dy * dy < (e.radius + hitR) * (e.radius + hitR)) {
                         e.takeDamage(orbiterDmg * dt * 10, this);
+                        this._katanaHitAccum[i] += orbiterDmg * dt * 10;
+                        if (this._katanaHitAccum[i] >= 8) {
+                            this.spawnDamageNumber(e.x, e.y - e.radius, this._katanaHitAccum[i], this.katanaMastery);
+                            this._katanaHitAccum[i] = 0;
+                        }
                     }
                 }
             }
@@ -267,10 +485,20 @@ class Player {
         if (this.weapons.garlic) {
             const level = this.weapons.garlic.level;
             this.garlicAura.level = level;
-            this.garlicAura.radius = 60 + level * 8;
-            this.garlicAura.damage = (8 + level * 3) * dmgMult;
+            // Garlic Mastery: NO radius expansion, +50% damage + knockback + incineration
+            // Keeps combat close-quarters (prevents off-screen clearing)
+            const radiusMult = this.garlicMastery ? CONFIG.MASTERY.GARLIC_RADIUS_MULT : 1.0;
+            const dmgScale = this.garlicMastery ? CONFIG.MASTERY.GARLIC_DAMAGE_MULT : 1.0;
+            this.garlicAura.radius = (60 + level * 8) * radiusMult;
+            this.garlicAura.damage = (8 + level * 3) * dmgMult * dmgScale * this.getDamageScale();
             this.garlicAura.evolved = this.weapons.garlic.evolved || false;
+            this.garlicAura.knockback = this.garlicMastery;
             this.garlicAura.update(dt, this, null, grid);
+
+            // Garlic Mastery: continuous incineration tick (extra damage to swarmers)
+            if (this.garlicMastery) {
+                this._incinerateTick(grid, this.garlicAura.radius);
+            }
         }
 
         // Electric Shock
@@ -280,6 +508,28 @@ class Player {
                 this.electricTimer = CONFIG.ELECTRIC.INTERVAL / (1 + (this.weapons.electric.level - 1) * 0.1);
                 this._fireElectricShock(grid);
             }
+        }
+
+        // Boomerang Axe
+        if (this.weapons.boomerang_axe) {
+            this._updateBoomerangAxe(dt, grid, dmgMult);
+        }
+
+        // Ultra Beam - always update (cooldown tracking + active damage ticks)
+        this.ultraBeam.update(dt, grid, this.game.gameTime);
+
+        // Auto-fire Ultra Beam when off cooldown and unlocked (minute 6:00+)
+        if (this.weapons.ultra_beam && this.ultraBeam.canFire(this.game.gameTime)) {
+            this.triggerUltraBeam();
+        }
+
+        // Electric Orbs - orbiting electric spheres (unlocks at minute 7)
+        if (this.weapons.electric_orbs && this.game.gameTime >= CONFIG.ELECTRIC_ORBS.UNLOCK_TIME) {
+            if (!this.electricOrbs.active) this.electricOrbs.activate(this);
+            this.electricOrbs.setLevel(this.weapons.electric_orbs.level);
+            this.electricOrbs.update(dt, grid, this.game.gameTime);
+        } else {
+            this.electricOrbs.deactivate();
         }
     }
 
@@ -321,6 +571,13 @@ class Player {
     }
 
     _getAimAngle(grid) {
+        // Touch driving: aim toward last move direction or stored aim
+        if (this.touchDriving && this.touchInput && this.touchInput.active) {
+            // Use the analog vector directly as aim
+            if (Math.abs(this.touchInput.x) > 0.01 || Math.abs(this.touchInput.y) > 0.01) {
+                return Math.atan2(this.touchInput.y, this.touchInput.x);
+            }
+        }
         // If mouse is being used (not at default position), aim toward mouse
         if (this.mouseX !== 0 || this.mouseY !== 0) {
             const dx = this.mouseWorldX - this.x;
@@ -421,6 +678,85 @@ class Player {
         }
     }
 
+    _updateBoomerangAxe(dt, grid, dmgMult) {
+        const level = this.weapons.boomerang_axe.level;
+        const throwInterval = Math.max(
+            CONFIG.BOOMERANG_AXE.MIN_THROW_INTERVAL,
+            CONFIG.BOOMERANG_AXE.BASE_THROW_INTERVAL + (level - 1) * CONFIG.BOOMERANG_AXE.THROW_INTERVAL_PER_LEVEL
+        );
+
+        this.axeTimer -= dt;
+        if (this.axeTimer > 0) return;
+        this.axeTimer = throwInterval;
+
+        // Find target enemy (or aim in player direction if none)
+        const target = this._findNearestEnemy(grid, CONFIG.BOOMERANG_AXE.BASE_TRAVEL_DISTANCE * 1.5);
+        const aimAngle = this._getAimAngle(grid);
+
+        const count = this.axeCount;
+        const throwWidth = CONFIG.BOOMERANG_AXE.BASE_THROW_WIDTH +
+            (level - 1) * CONFIG.BOOMERANG_AXE.THROW_WIDTH_PER_LEVEL;
+        const travelDistance = CONFIG.BOOMERANG_AXE.BASE_TRAVEL_DISTANCE +
+            (level - 1) * CONFIG.BOOMERANG_AXE.TRAVEL_DISTANCE_PER_LEVEL;
+        const rotationSpeed = CONFIG.BOOMERANG_AXE.BASE_ROTATION_SPEED +
+            (level - 1) * CONFIG.BOOMERANG_AXE.ROTATION_SPEED_PER_LEVEL;
+        const damage = (this.axeDamage + (level - 1) * CONFIG.BOOMERANG_AXE.DAMAGE_PER_LEVEL) * dmgMult;
+
+        for (let i = 0; i < count; i++) {
+            const offset = (i - (count - 1) / 2) * throwWidth;
+            const angle = aimAngle + offset;
+            const speed = CONFIG.BOOMERANG_AXE.PROJECTILE_SPEED;
+            const vx = Math.cos(angle) * speed;
+            const vy = Math.sin(angle) * speed;
+
+            const proj = this.game.projectilePool.acquire();
+            if (!proj) return;
+
+            // Aim at enemy if found, else at direction point
+            let targetX, targetY;
+            if (target) {
+                targetX = target.x;
+                targetY = target.y;
+            } else {
+                targetX = this.x + Math.cos(angle) * travelDistance;
+                targetY = this.y + Math.sin(angle) * travelDistance;
+            }
+
+            proj.init(this.x, this.y, vx, vy, damage, 'axe');
+            proj.initAxe(this, targetX, targetY, travelDistance, rotationSpeed);
+        }
+    }
+
+    triggerUltraBeam() {
+        if (!this.weapons.ultra_beam) return false;
+        if (!this.ultraBeam.canFire(this.game.gameTime)) return false;
+        const angle = this._getAimAngle(this.game.enemyGrid);
+        this.ultraBeam.fire(this, angle);
+        return true;
+    }
+
+    // Garlic Mastery: continuous incineration tick on low-tier swarmer enemies
+    _incinerateTick(grid, radius) {
+        const result = [];
+        grid.query(this.x, this.y, radius, result);
+        const dmgMult = this.getBuffMultiplier('damage');
+        for (let i = 0; i < result.length; i++) {
+            const e = result[i];
+            if (!e.active) continue;
+            if (e.isBoss) continue;
+            if (e.type !== 'swarmer' && e.type !== 'walker' && e.type !== 'runner') continue;
+            const dx = e.x - this.x;
+            const dy = e.y - this.y;
+            if (dx * dx + dy * dy < radius * radius) {
+                e.takeDamage(15 * dmgMult * this.getDamageScale(), this);
+                // Knockback impulse
+                const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+                e.x += (dx / dist) * 2;
+                e.y += (dy / dist) * 2;
+            }
+        }
+    }
+
     _findNearestEnemy(grid, maxDist) {
         const queryResult = [];
         grid.query(this.x, this.y, maxDist, queryResult);
@@ -450,6 +786,11 @@ class Player {
             this._drawLightningBolt(ctx, bolt);
         }
 
+        // Draw shield bubble before player/orbiters so it shows behind body
+        if (this.shieldActive && this.shieldHp > 0) {
+            this._drawShield(ctx);
+        }
+
         // Draw katana orbiters
         if (this.weapons.orbiter) {
             const evo = this.weapons.orbiter.evolved;
@@ -463,6 +804,14 @@ class Player {
 
         this._drawBuffIndicators(ctx);
         this._drawPlayerBody(ctx);
+
+        // Draw Electric Orbs after body so they appear on top
+        if (this.electricOrbs && this.electricOrbs.active) {
+            this.electricOrbs.draw(ctx);
+        }
+
+        // Draw floating damage numbers
+        this._drawDamageNumbers(ctx);
 
         // Draw starter gun muzzle flash
         if (this.muzzleFlash > 0) {
@@ -646,6 +995,106 @@ class Player {
             ctx.stroke();
         }
 
+        ctx.restore();
+    }
+
+    _drawShield(ctx) {
+        const time = performance.now() / 1000;
+        const pct = this.shieldHp / Math.max(1, this.shieldMaxHp);
+        const r = CONFIG.SHIELD.VISUAL_RADIUS;
+
+        ctx.save();
+        ctx.translate(this.x, this.y);
+
+        // Outer translucent hex bubble
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+            const angle = (Math.PI * 2 * i) / 6 + time * 0.4;
+            const wave = 1 + Math.sin(time * 3 + i) * 0.04;
+            const px = Math.cos(angle) * r * wave;
+            const py = Math.sin(angle) * r * wave;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        const grad = ctx.createRadialGradient(0, 0, r * 0.3, 0, 0, r);
+        grad.addColorStop(0, `rgba(120, 220, 255, ${0.18 * pct})`);
+        grad.addColorStop(0.7, `rgba(80, 180, 255, ${0.08 * pct})`);
+        grad.addColorStop(1, 'rgba(80, 180, 255, 0)');
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        // Hex outline
+        ctx.strokeStyle = `rgba(140, 230, 255, ${0.5 + 0.4 * pct})`;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // Crack/shimmer when damaged
+        if (pct < 1) {
+            ctx.beginPath();
+            ctx.arc(0, 0, r * 1.02, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(255, 100, 100, ${(1 - pct) * 0.5})`;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 6]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // HP ring
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.85, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct);
+        ctx.strokeStyle = `rgba(180, 240, 255, ${0.85})`;
+        ctx.lineWidth = 3;
+        ctx.lineCap = 'round';
+        ctx.stroke();
+
+        // Energy sparkles
+        for (let i = 0; i < 5; i++) {
+            const a = (Math.PI * 2 * i) / 5 + time * 1.2;
+            const sx = Math.cos(a) * r;
+            const sy = Math.sin(a) * r;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 1.5, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(200, 240, 255, ${0.5 + Math.sin(time * 4 + i) * 0.4})`;
+            ctx.fill();
+        }
+
+        ctx.restore();
+    }
+
+    _drawDamageNumbers(ctx) {
+        if (this.damageNumbers.length === 0) return;
+        ctx.save();
+        for (let i = 0; i < this.damageNumbers.length; i++) {
+            const d = this.damageNumbers[i];
+            const alpha = d.life / d.maxLife;
+            const scale = d.isCrit ? 1.4 : 1.0;
+
+            ctx.save();
+            ctx.translate(d.x, d.y);
+            ctx.scale(scale, scale);
+            ctx.globalAlpha = alpha;
+            ctx.font = 'bold 14px "Press Start 2P", monospace';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            // Black outline
+            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+            ctx.strokeText(d.text, 0, 0);
+
+            // Fill
+            ctx.fillStyle = d.isCrit ? CONFIG.DAMAGE_NUMBERS.CRIT_COLOR : CONFIG.DAMAGE_NUMBERS.NORMAL_COLOR;
+            ctx.fillText(d.text, 0, 0);
+
+            // Crit: extra yellow glow
+            if (d.isCrit) {
+                ctx.globalAlpha = alpha * 0.5;
+                ctx.fillStyle = 'rgba(255,255,200,0.6)';
+                ctx.fillText(d.text, 0, 0);
+            }
+            ctx.restore();
+        }
         ctx.restore();
     }
 

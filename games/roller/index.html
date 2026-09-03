@@ -1,16 +1,17 @@
 <!DOCTYPE html>
 <html lang="en">
-
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="mobile-web-app-capable" content="yes">
     <title>Bullet Heaven - Boss Rush</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../../shared/shared.css">
     <link rel="stylesheet" href="css/style.css">
 </head>
-
 <body>
     <div id="game-container">
         <canvas id="game-canvas"></canvas>
@@ -19,6 +20,10 @@
                 <div id="hp-bar-container">
                     <div id="hp-bar"></div>
                     <span id="hp-text">100 / 100</span>
+                </div>
+                <div id="shield-bar-container" class="hidden">
+                    <div id="shield-bar"></div>
+                    <span id="shield-text">Shield: 0 / 0</span>
                 </div>
                 <div id="xp-bar-container">
                     <div id="xp-bar"></div>
@@ -46,6 +51,7 @@
                 <span id="dash-label">DASH [SPACE]</span>
             </div>
         </div>
+
         <div id="level-up-modal" class="modal-overlay hidden">
             <div id="level-up-content">
                 <h2>Level Up!</h2>
@@ -61,6 +67,16 @@
                 <h2>Game Over</h2>
                 <p id="final-stats"></p>
                 <button id="restart-btn">Play Again</button>
+                <button id="hub-btn-gameover" class="btn-ghost hub-btn" onclick="window.location.href='../../index.html'">← HUB</button>
+            </div>
+        </div>
+        <div id="victory-modal" class="modal-overlay hidden">
+            <div id="victory-content">
+                <h1 class="victory-title">VICTORY!</h1>
+                <p class="victory-subtitle">All 6 Bosses Defeated</p>
+                <div id="victory-stats"></div>
+                <button id="victory-restart-btn">PLAY AGAIN</button>
+                <button id="hub-btn-victory" class="btn-ghost hub-btn" onclick="window.location.href='../../index.html'">← HUB</button>
             </div>
         </div>
         <div id="start-modal" class="modal-overlay">
@@ -70,13 +86,12 @@
                 <div class="controls-guide">
                     <p>WASD / ARROWS - MOVE</p>
                     <p>SPACE - DASH</p>
-                    <p>MOUSE - AIM</p>
+                    <p>MOUSE / TAP - AIM</p>
                     <p>ESC / P - PAUSE</p>
                 </div>
                 <p class="blink">PRESS START TO PLAY</p>
                 <button id="start-btn">START GAME</button>
-                <br>
-                <button class="hub-btn" onclick="window.location.href='../../index.html'">← HUB</button>
+                <button id="hub-btn-start" class="btn-ghost hub-btn" onclick="window.location.href='../../index.html'">← HUB</button>
             </div>
         </div>
     </div>
@@ -86,6 +101,7 @@
     <script src="js/config.js"></script>
     <script src="js/core/poolManager.js"></script>
     <script src="js/core/particle.js"></script>
+    <script src="js/core/touchHandler.js"></script>
     <script src="js/entities/gem.js"></script>
     <script src="js/entities/projectile.js"></script>
     <script src="js/entities/monolith.js"></script>
@@ -93,8 +109,8 @@
     <script src="js/entities/enemy.js"></script>
     <script src="js/entities/player.js"></script>
     <script src="js/entities/shadowClone.js"></script>
+    <script src="js/entities/healthPickup.js"></script>
     <script src="js/ui/hud.js"></script>
     <script src="js/core/game.js"></script>
 </body>
-
 </html>

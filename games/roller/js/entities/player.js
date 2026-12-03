@@ -445,28 +445,53 @@ class Player {
             this.orbiterAngle += this.orbiterSpeed * dt;
 
             const hitR = 14 + CONFIG.KATANA.HIT_RADIUS_BONUS + (this.katanaMastery ? 4 : 0);
-            // Track per-blade hit accumulator to throttle floating numbers (avoid spam every frame)
-            if (!this._katanaHitAccum) this._katanaHitAccum = new Float32Array(this.orbiterCount);
-            for (let i = 0; i < this.orbiterCount; i++) {
-                const angle = this.orbiterAngle + (Math.PI * 2 / this.orbiterCount) * i;
-                const ox = this.x + Math.cos(angle) * this.orbiterRange;
-                const oy = this.y + Math.sin(angle) * this.orbiterRange;
+            const ringOuter = this.orbiterRange + hitR;
+            const ringInner = Math.max(0, this.orbiterRange - hitR);
 
-                const queryResult = [];
-                grid.queryLocal(ox, oy, queryResult);
-                for (let j = 0; j < queryResult.length; j++) {
-                    const e = queryResult[j];
-                    if (!e.active) continue;
-                    const dx = e.x - ox;
-                    const dy = e.y - oy;
-                    if (dx * dx + dy * dy < (e.radius + hitR) * (e.radius + hitR)) {
-                        e.takeDamage(orbiterDmg * dt * 10, this);
-                        this._katanaHitAccum[i] += orbiterDmg * dt * 10;
-                        if (this._katanaHitAccum[i] >= 8) {
-                            this.spawnDamageNumber(e.x, e.y - e.radius, this._katanaHitAccum[i], this.katanaMastery);
-                            this._katanaHitAccum[i] = 0;
-                        }
-                    }
+            // Track per-blade hit accumulator to throttle floating numbers (avoid spam every frame)
+            if (!this._katanaHitAccum || this._katanaHitAccum.length < this.orbiterCount) {
+                this._katanaHitAccum = new Float32Array(this.orbiterCount);
+            }
+
+            // ------- Compound ring hitbox (O(1) area test) -------
+            // During Sword Mastery, 26+ blades each doing 3x3 cell queries is the
+            // single biggest mobile bottleneck. We do one annular query for the
+            // whole ring, then reject by inner/outer radius. Per-frame damage
+            // distribution is split across blades so individual counters still
+            // get throttled for floating numbers.
+            const ringHit = (orbiterDmg * dt * 10) / Math.max(1, this.orbiterCount);
+            const ringHits = [];
+            grid.queryRing(this.x, this.y, ringOuter, ringHits);
+            const ringOuter2 = ringOuter * ringOuter;
+            const ringInner2 = ringInner * ringInner;
+            for (let k = 0; k < ringHits.length; k++) {
+                const e = ringHits[k];
+                if (!e.active) continue;
+                const edx = e.x - this.x;
+                const edy = e.y - this.y;
+                const ed = edx * edx + edy * edy;
+                if (ed > ringOuter2) continue;
+                if (ed < ringInner2) continue;
+                e.takeDamage(ringHit, this);
+
+                // Attribute damage to the nearest blade for throttled floating numbers
+                let nearestBlade = 0;
+                let nearestD2 = Infinity;
+                const stepAngle = (Math.PI * 2) / this.orbiterCount;
+                const baseAngle = this.orbiterAngle;
+                for (let bi = 0; bi < this.orbiterCount; bi++) {
+                    const a = baseAngle + stepAngle * bi;
+                    const bx = this.x + Math.cos(a) * this.orbiterRange;
+                    const by = this.y + Math.sin(a) * this.orbiterRange;
+                    const ddx = bx - e.x;
+                    const ddy = by - e.y;
+                    const d2 = ddx * ddx + ddy * ddy;
+                    if (d2 < nearestD2) { nearestD2 = d2; nearestBlade = bi; }
+                }
+                this._katanaHitAccum[nearestBlade] += ringHit;
+                if (this._katanaHitAccum[nearestBlade] >= 8) {
+                    this.spawnDamageNumber(e.x, e.y - e.radius, this._katanaHitAccum[nearestBlade], this.katanaMastery);
+                    this._katanaHitAccum[nearestBlade] = 0;
                 }
             }
         }
@@ -791,14 +816,26 @@ class Player {
             this._drawShield(ctx);
         }
 
-        // Draw katana orbiters
+        // Draw katana orbiters via cached offscreen sprite (no shadowBlur, no
+        // per-blade radial-gradient rebuild). The sprite already includes
+        // the halo, blade, tsuba and hilt wrap.
         if (this.weapons.orbiter) {
             const evo = this.weapons.orbiter.evolved;
+            const sprite = evo ? ProjectileSprites.katanaEvo : ProjectileSprites.katana;
+            const size = sprite ? sprite.size : 0;
             for (let i = 0; i < this.orbiterCount; i++) {
                 const angle = this.orbiterAngle + (Math.PI * 2 / this.orbiterCount) * i;
                 const ox = this.x + Math.cos(angle) * this.orbiterRange;
                 const oy = this.y + Math.sin(angle) * this.orbiterRange;
-                this._drawKatanaBlade(ctx, ox, oy, angle, evo);
+                if (sprite) {
+                    ctx.save();
+                    ctx.translate(ox, oy);
+                    ctx.rotate(angle + Math.PI / 2);
+                    ctx.drawImage(sprite.canvas, -size / 2, -size / 2, size, size);
+                    ctx.restore();
+                } else {
+                    this._drawKatanaBlade(ctx, ox, oy, angle, evo);
+                }
             }
         }
 
@@ -879,8 +916,6 @@ class Player {
             ctx.lineTo(p2.x, p2.y);
             ctx.strokeStyle = bolt.color;
             ctx.lineWidth = 4;
-            ctx.shadowColor = bolt.color;
-            ctx.shadowBlur = 12;
             ctx.stroke();
 
             // Core bright line
@@ -899,7 +934,6 @@ class Player {
             ctx.lineTo(p2.x, p2.y);
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 1.5;
-            ctx.shadowBlur = 6;
             ctx.stroke();
         }
 

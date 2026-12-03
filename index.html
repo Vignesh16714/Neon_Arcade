@@ -103,6 +103,10 @@
       border-color: var(--yellow);
     }
 
+    .game-card[data-accent="green"]:hover {
+      border-color: var(--green);
+    }
+
     .game-card[data-accent="muted"]:hover {
       border-color: var(--muted);
     }
@@ -149,6 +153,10 @@
       color: var(--yellow);
     }
 
+    .game-card[data-accent="green"] .card-title {
+      color: var(--green);
+    }
+
     .game-card[data-accent="muted"] .card-title {
       color: var(--muted);
     }
@@ -161,6 +169,13 @@
       margin: 0;
     }
 
+    .card-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 4px;
+    }
+
     .card-tag {
       display: inline-block;
       font-size: 9px;
@@ -170,6 +185,16 @@
       border-radius: 2px;
       margin-top: 4px;
       align-self: flex-start;
+    }
+
+    .card-tags .card-tag {
+      margin-top: 0;
+    }
+
+    .game-card .card-tag.card-tag-pc {
+      color: var(--white);
+      border: 1px solid rgba(242, 244, 255, 0.35);
+      background: rgba(242, 244, 255, 0.08);
     }
 
     .game-card[data-accent="cyan"] .card-tag {
@@ -188,6 +213,12 @@
       color: var(--yellow);
       border: 1px solid rgba(246, 255, 32, 0.4);
       background: rgba(246, 255, 32, 0.06);
+    }
+
+    .game-card[data-accent="green"] .card-tag {
+      color: var(--green);
+      border: 1px solid rgba(57, 255, 20, 0.4);
+      background: rgba(57, 255, 20, 0.06);
     }
 
     .game-card[data-accent="muted"] .card-tag {
@@ -297,7 +328,10 @@
           <div class="card-body">
             <h3 class="card-title">TYPE STRIKE</h3>
             <p class="card-desc">Destroy descending drones by typing words before they breach your shield</p>
-            <span class="card-tag">ENDLESS · SOLO</span>
+            <div class="card-tags">
+              <span class="card-tag">ENDLESS · SOLO</span>
+              <span class="card-tag card-tag-pc">ONLY PC</span>
+            </div>
           </div>
         </a>
 
@@ -310,6 +344,21 @@
             <h3 class="card-title">BULLET HEAVEN</h3>
             <p class="card-desc">Survive endless swarms, level up your arsenal & rush the bosses</p>
             <span class="card-tag">SURVIVAL · BOSS RUSH</span>
+          </div>
+        </a>
+
+        <!-- DYNAMIC DASH -->
+        <a href="games/typedash-race/index.html" class="game-card" data-accent="green">
+          <div class="card-preview">
+            <canvas id="preview-typedash"></canvas>
+          </div>
+          <div class="card-body">
+            <h3 class="card-title">DYNAMIC DASH</h3>
+            <p class="card-desc">Outrun AI rivals in neon street & harbor typing races</p>
+            <div class="card-tags">
+              <span class="card-tag">TYPING · RACE</span>
+              <span class="card-tag card-tag-pc">ONLY PC</span>
+            </div>
           </div>
         </a>
 
@@ -636,6 +685,109 @@
         loop();
       }
 
+      // Dynamic Dash preview: outrun grid + sunset sun + racing craft
+      function initTypedashPreview() {
+        const c = document.getElementById('preview-typedash');
+        if (!c) return;
+        const ctx = c.getContext('2d');
+        const W = 260, H = 140;
+        const dpr = window.devicePixelRatio || 1;
+        c.width = W * dpr; c.height = H * dpr;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const horizon = 54;
+        function loop(now) {
+          ctx.fillStyle = '#0a041a';
+          ctx.fillRect(0, 0, W, H);
+
+          // outrun sun
+          const sunGrad = ctx.createLinearGradient(0, 14, 0, horizon);
+          sunGrad.addColorStop(0, '#ffe600');
+          sunGrad.addColorStop(0.55, '#ff8a00');
+          sunGrad.addColorStop(1, '#ff2fd0');
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(W / 2, horizon - 4, 24, 0, Math.PI * 2);
+          ctx.fillStyle = sunGrad;
+          ctx.fill();
+          // sun stripes
+          ctx.fillStyle = '#0a041a';
+          for (let sy = horizon - 14; sy < horizon + 12; sy += 6) {
+            ctx.fillRect(W / 2 - 26, sy, 52, 2);
+          }
+          ctx.restore();
+
+          // ground + perspective grid
+          ctx.fillStyle = '#12062a';
+          ctx.fillRect(0, horizon, W, H - horizon);
+
+          ctx.strokeStyle = 'rgba(255, 47, 208, 0.35)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          // perspective lines
+          for (let i = -5; i <= 5; i++) {
+            ctx.moveTo(W / 2 + i * 8, horizon);
+            ctx.lineTo(W / 2 + i * 38, H);
+          }
+          // scrolling horizontal lines
+          const offset = (now * 0.04) % 16;
+          for (let z = 0; z < 6; z++) {
+            const t = (z * 16 + offset) / 96;
+            const y = horizon + t * t * (H - horizon);
+            ctx.moveTo(0, y);
+            ctx.lineTo(W, y);
+          }
+          ctx.stroke();
+
+          // horizon glow line
+          ctx.strokeStyle = '#00f0ff';
+          ctx.shadowColor = '#00f0ff';
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.moveTo(0, horizon);
+          ctx.lineTo(W, horizon);
+          ctx.stroke();
+          ctx.shadowBlur = 0;
+
+          // rival craft (magenta) & player craft (cyan/green)
+          const rivalX = W * 0.36 + Math.sin(now / 650) * 8;
+          const playerX = W * 0.62 + Math.cos(now / 520) * 10;
+          const craftY = H - 28;
+
+          // speed trails
+          ctx.fillStyle = 'rgba(255, 47, 208, 0.4)';
+          ctx.fillRect(rivalX - 3, craftY + 6, 6, 16);
+          ctx.fillStyle = 'rgba(57, 255, 20, 0.5)';
+          ctx.fillRect(playerX - 3, craftY + 6, 6, 18);
+
+          // rival wedge
+          ctx.beginPath();
+          ctx.moveTo(rivalX, craftY - 8);
+          ctx.lineTo(rivalX - 9, craftY + 7);
+          ctx.lineTo(rivalX + 9, craftY + 7);
+          ctx.closePath();
+          ctx.fillStyle = '#ff2fd0';
+          ctx.shadowColor = '#ff2fd0';
+          ctx.shadowBlur = 8;
+          ctx.fill();
+
+          // player wedge
+          ctx.beginPath();
+          ctx.moveTo(playerX, craftY - 10);
+          ctx.lineTo(playerX - 10, craftY + 7);
+          ctx.lineTo(playerX + 10, craftY + 7);
+          ctx.closePath();
+          ctx.fillStyle = '#39ff14';
+          ctx.shadowColor = '#39ff14';
+          ctx.shadowBlur = 10;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+
+          requestAnimationFrame(loop);
+        }
+        loop(0);
+      }
+
       // ---------------------------------------------------------------
       // Init
       // ---------------------------------------------------------------
@@ -645,6 +797,7 @@
       initPongPreview();
       initTyperPreview();
       initBulletPreview();
+      initTypedashPreview();
       window.addEventListener('resize', () => {
         fitCanvas();
       });

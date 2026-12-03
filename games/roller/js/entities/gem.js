@@ -54,6 +54,16 @@ class XpGem {
     }
 
     update(dt, player) {
+        // Batched magnetization: only compute attraction on alternating frames
+        // when the player magnet range is wide. Close gems still update every
+        // frame so pickup feels instant. _gemFrame is incremented by the game
+        // loop; gems default to 0 and the parity check stays cheap.
+        const farPickup = player.pickupRadius > 90;
+        if (farPickup && (player._gemFrame & 1) === 1 && this._farStagger === undefined) {
+            // skip this frame, will run on the next tick
+            return;
+        }
+
         const dx = player.x - this.x;
         const dy = player.y - this.y;
         const dist = Math.sqrt(dx * dx + dy * dy);

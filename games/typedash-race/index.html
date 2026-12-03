@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Dynamic Dash - Neon Typing Race</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="crt-overlay" aria-hidden="true"></div>
+
+<div class="wrap">
+  <header class="top">
+    <button class="logo-btn" id="btnHome" type="button" aria-label="Dynamic Dash Home">
+      <span id="headerLogo"></span>
+    </button>
+    <nav aria-label="Main">
+      <button class="tab" id="btnHub" type="button" onclick="window.location.href='../../index.html'">← HUB</button>
+      <button class="tab" id="tabTitle" type="button">Title</button>
+      <button class="tab" id="tabPlay" type="button">Race</button>
+      <button class="tab" id="tabStats" type="button">Stats</button>
+      <button class="tab toggle-tab" id="btnHdrEffects" type="button" title="Toggle visual effects">FX: Full</button>
+      <button class="tab toggle-tab" id="btnHdrSound" type="button" title="Toggle synth sound">Sound: Off</button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="titleView"></section>
+    <section id="modeView" hidden></section>
+    <section id="diffView" hidden></section>
+
+    <section id="playView" hidden>
+      <div class="race-topbar">
+        <div class="stepper" aria-label="Setup progress">
+          <span class="step-item done"><b>1</b> Mode</span>
+          <span class="step-sep" aria-hidden="true"></span>
+          <span class="step-item done"><b>2</b> Difficulty</span>
+          <span class="step-sep" aria-hidden="true"></span>
+          <span class="step-item active"><b>3</b> Race</span>
+        </div>
+        <div class="race-meta" id="raceMeta"></div>
+      </div>
+
+      <div class="stage neon-panel">
+        <div class="scene" id="sceneWrap">
+          <canvas id="scene" aria-label="Race scene"></canvas>
+          <div class="hud l"><span id="wpm">0</span> <small>WPM</small></div>
+          <div class="hud r" id="timer">0:00<small>.0</small></div>
+          <div class="countdown-big" id="countdownBig" hidden></div>
+          <div class="banner" id="banner" hidden></div>
+          <div class="overlay" id="overlay" hidden></div>
+        </div>
+        <div class="typebar" id="typebar">
+          <div class="signal">
+            <div class="lamps">
+              <div class="lamp r" id="lampR"></div>
+              <div class="lamp a" id="lampA"></div>
+              <div class="lamp g" id="lampG"></div>
+            </div>
+            <div class="sig" id="sig">Ready</div>
+          </div>
+          <div class="typemain">
+            <div class="words idle" id="words"><div class="track" id="track"></div></div>
+            <div class="inputrow">
+              <input id="typeInput" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+                     placeholder="Press Start race" aria-label="Type the highlighted word, then press space">
+              <span class="combo" id="combo"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="tools">
+        <button class="btn" id="btnNew" type="button">New race</button>
+        <button class="btn alt" id="btnChangeSetup" type="button">Change mode / difficulty</button>
+      </div>
+      <p class="rules">Type the highlighted word and press <b>Space</b>. A correct word gives your craft a <b>boost</b>;
+        a wrong word makes it <b>jerk</b> and drops you back to cruise speed.</p>
+    </section>
+
+    <section id="resultsView" hidden>
+      <div class="resbox neon-panel" id="resBox"></div>
+    </section>
+
+    <section id="statsView" hidden>
+      <div class="statsbox neon-panel" id="statsBox"></div>
+    </section>
+  </main>
+</div>
+
+<script src="js/config.js"></script>
+<script src="js/texts.js"></script>
+<script src="js/race.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/fx.js"></script>
+<script src="js/render.js"></script>
+<script src="js/screens.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>

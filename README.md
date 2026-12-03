@@ -21,6 +21,11 @@ game hub/
 │       ├── index.html
 │       ├── css/style.css
 │       └── js/                 # modular engine (config, core, entities, ui, utils)
+│   └── typedash-race/          # DYNAMIC DASH — neon typing race
+│       ├── index.html
+│       ├── css/
+│       ├── fonts/
+│       └── js/                 # race engine, renderer, audio, fx, screens
 └── png pong/                   # Legacy standalone copy of Pingy Pong (kept for reference)
 ```
 
@@ -53,6 +58,12 @@ A bullet-heaven survival / boss-rush game (in active development).
 
 - **Controls:** `WASD` / arrows to move · `SPACE` to dash · mouse to aim · `ESC` / `P` to pause
 - **Engine:** modular JS (`js/config`, `js/core`, `js/entities`, `js/ui`, `js/utils`)
+
+### DYNAMIC DASH
+A synthwave / outrun typing-race game where you race AI opponents in a **Street Race** or **Boat Race**.
+
+- **Modes & Difficulty:** Street Race & Boat Race across Easy, Medium, Hard, and Super hard
+- **Controls:** Type the highlighted word and press `SPACE` / `ENTER` to boost; `Arrow` keys + `ENTER` to navigate menus
 
 ---
 

@@ -100,4 +100,41 @@ class SpatialHashGrid {
 
         return resultArray;
     }
+
+    // Query enemies that fall inside an annular/ring zone:
+    //   [innerRadius, outerRadius] around (x, y).
+    //   Used for compound orbiter ring hitboxes so we don't have to test
+    //   every individual blade.
+    // Caller is responsible for the inner-radius rejection (we still scan
+    //   the full annulus cells to keep the cell-traversal cache-friendly).
+    queryRing(x, y, outerRadius, resultArray) {
+        resultArray.length = 0;
+        const invCell = this.invCellSize;
+        const cells = Math.ceil(outerRadius * invCell) + 1;
+
+        const cx0 = Math.floor(x * invCell);
+        const cy0 = Math.floor(y * invCell);
+
+        const outerR2 = outerRadius * outerRadius;
+
+        for (let ddx = -cells; ddx <= cells; ddx++) {
+            for (let ddy = -cells; ddy <= cells; ddy++) {
+                const key = (cx0 + ddx) * 73856093 ^ (cy0 + ddy) * 19349663;
+                const bucket = this.buckets.get(key);
+                if (!bucket) continue;
+                for (let i = 0; i < bucket.length; i++) {
+                    const it = bucket[i];
+                    if (!it.active) continue;
+                    const ddxp = it.x - x;
+                    const ddyp = it.y - y;
+                    const d2 = ddxp * ddxp + ddyp * ddyp;
+                    if (d2 <= outerR2) {
+                        resultArray.push(it);
+                    }
+                }
+            }
+        }
+
+        return resultArray;
+    }
 }

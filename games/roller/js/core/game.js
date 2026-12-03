@@ -57,8 +57,19 @@ class Game {
         // Reusable query array
         this._queryResult = [];
 
+        // Sub-sampled collision pipeline. Heavy broad-phase work
+        // (enemy separation, garlic aura damage, ultra-beam tick) runs
+        // at 30Hz while visuals and motion continue at 60Hz.
+        this._collisionFrame = 0;
+        this._heavyCollisionThisFrame = false;
+
         // HUD
         this.hud = new HUD(this);
+
+        // Pre-render cached weapon sprites (katana blades, electric orbs,
+        // arc & shockwave stamps). Build once at startup so mobile GPUs
+        // can stamp them at 60Hz instead of recomputing gradients.
+        ProjectileSprites.init();
 
         // Input handlers
         this._setupInput();
@@ -269,6 +280,16 @@ class Game {
     _update(dt) {
         this.gameTime += dt;
         const gameMinutes = this.gameTime / 60;
+
+        // Sub-sampled collision pipeline (30 Hz): every other frame, run the
+        // expensive broad-phase work (enemy separation, garlic aura tick).
+        // Movement + visuals still run every frame.
+        this._collisionFrame = (this._collisionFrame + 1) & 1;
+        this._heavyCollisionThisFrame = (this._collisionFrame === 0);
+        if (this.player) {
+            this.player._gemFrame = this._collisionFrame;
+            this.player._heavyTick = this._heavyCollisionThisFrame;
+        }
 
         // Shadow Clone unlock at minute 2:00
         if (!this.shadowCloneUnlocked && this.gameTime >= CONFIG.SHADOW_CLONE.ENABLE_TIME) {
@@ -566,6 +587,9 @@ class Game {
             const dy = e.y - this.player.y;
             const distSq = dx * dx + dy * dy;
             const minDist = e.radius + this.player.radius;
+
+            // Cache game reference for separation throttle (set once per enemy lifetime)
+            e._game = this;
             if (distSq < minDist * minDist) {
                 if (e.isBoss) {
                     // Boss contact: respect player invulnerability, use longer interval

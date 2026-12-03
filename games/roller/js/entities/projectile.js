@@ -1,5 +1,259 @@
 // Projectile - used for missiles, bullets, orbiter blades, boomerang axes, and garlic aura
 // Plus standalone UltraBeam class for the screen-wiping laser
+//
+// ---------------------------------------------------------------
+// Offscreen sprite cache for the most-drawn weapons (Katana blades
+// and Electric Orbs). Each entry is an HTMLCanvasElement pre-rendered
+// at asset-load time and stamped with ctx.drawImage() every frame.
+// This avoids recreating gradients, arcs, and shadow paths 60 times
+// per second on mobile GPUs.
+// ---------------------------------------------------------------
+const SPRITE_CACHE_VERSION = 2;
+const _spriteCache = {
+    version: 0,
+    katana: null,         // base + evolved, single sprite per tier (rotated at draw)
+    katanaEvo: null,
+    electricOrb: null,    // single violet orb (rotated at draw)
+    electricOrbCore: null // inner white-hot core only (drawn over the orb for the pulse)
+};
+
+function _buildKatanaSprite(evo) {
+    const bladeLen = CONFIG.KATANA.BLADE_LENGTH + (evo ? 12 : 0);
+    const bladeW = CONFIG.KATANA.BLADE_WIDTH + (evo ? 2 : 0);
+    const hiltLen = 10;
+
+    // Pad so the rotated sprite never clips the bounding box
+    const pad = Math.max(bladeLen, bladeW) + 4;
+    const size = (bladeLen + hiltLen + pad) * 2;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(size);
+    c.height = Math.ceil(size);
+    const cx = c.getContext('2d');
+
+    cx.translate(size / 2, size / 2);
+    // Sprite origin (0,0) is the blade's pivot at the player hilt end.
+
+    // Outer blade halo (no shadowBlur - solid dual-color ring instead)
+    const haloR = bladeLen * 1.05;
+    const halo = cx.createRadialGradient(0, -hiltLen, 0, 0, -hiltLen, haloR);
+    if (evo) {
+        halo.addColorStop(0, 'rgba(255, 100, 255, 0.45)');
+        halo.addColorStop(1, 'rgba(255, 100, 255, 0)');
+    } else {
+        halo.addColorStop(0, 'rgba(200, 240, 255, 0.4)');
+        halo.addColorStop(1, 'rgba(200, 240, 255, 0)');
+    }
+    cx.fillStyle = halo;
+    cx.beginPath();
+    cx.arc(0, -hiltLen, haloR, 0, Math.PI * 2);
+    cx.fill();
+
+    // Curved katana blade shape (curved up; sprite is built with blade pointing -Y)
+    cx.beginPath();
+    cx.moveTo(0, -hiltLen);
+    cx.lineTo(0, -hiltLen - bladeW * 0.4);
+    cx.lineTo(bladeW * 0.6, -hiltLen - bladeW * 0.5);
+    cx.lineTo(bladeW * 0.5, -hiltLen - bladeLen * 0.3);
+    cx.quadraticCurveTo(bladeW * 0.3, -hiltLen - bladeLen * 0.7, bladeW * 0.1, -hiltLen - bladeLen * 0.95);
+    cx.lineTo(0, -hiltLen - bladeLen);
+    cx.lineTo(-bladeW * 0.1, -hiltLen - bladeLen * 0.95);
+    cx.quadraticCurveTo(-bladeW * 0.3, -hiltLen - bladeLen * 0.7, -bladeW * 0.5, -hiltLen - bladeLen * 0.3);
+    cx.lineTo(-bladeW * 0.6, -hiltLen - bladeW * 0.5);
+    cx.lineTo(0, -hiltLen - bladeW * 0.4);
+    cx.closePath();
+
+    const bladeGrad = cx.createLinearGradient(-bladeW, 0, bladeW, 0);
+    if (evo) {
+        bladeGrad.addColorStop(0, '#660066');
+        bladeGrad.addColorStop(0.3, '#cc44cc');
+        bladeGrad.addColorStop(0.5, '#ff88ff');
+        bladeGrad.addColorStop(0.7, '#cc44cc');
+        bladeGrad.addColorStop(1, '#660066');
+    } else {
+        bladeGrad.addColorStop(0, '#445566');
+        bladeGrad.addColorStop(0.3, '#aabbcc');
+        bladeGrad.addColorStop(0.5, '#eeffff');
+        bladeGrad.addColorStop(0.7, '#aabbcc');
+        bladeGrad.addColorStop(1, '#445566');
+    }
+    cx.fillStyle = bladeGrad;
+    cx.fill();
+    cx.strokeStyle = evo ? '#ffaaff' : '#ccddff';
+    cx.lineWidth = 1;
+    cx.stroke();
+
+    // Cutting edge highlight
+    cx.beginPath();
+    cx.moveTo(0, -hiltLen - bladeLen);
+    cx.quadraticCurveTo(bladeW * 0.1, -hiltLen - bladeLen * 0.95, bladeW * 0.5, -hiltLen - bladeLen * 0.3);
+    cx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+    cx.lineWidth = 0.8;
+    cx.stroke();
+
+    // Tsuba (guard)
+    cx.fillStyle = evo ? '#ffdd88' : '#aa8844';
+    cx.beginPath();
+    cx.ellipse(0, -hiltLen - bladeW * 0.4, bladeW * 0.8, bladeW * 0.25, 0, 0, Math.PI * 2);
+    cx.fill();
+    cx.strokeStyle = 'rgba(0,0,0,0.5)';
+    cx.lineWidth = 0.5;
+    cx.stroke();
+
+    // Hilt wrap (just one rounded rect - kept simple in cache; rotated accents drop)
+    cx.fillStyle = evo ? '#442200' : '#332211';
+    cx.fillRect(-bladeW * 0.35, -hiltLen, bladeW * 0.7, hiltLen * 0.6);
+
+    return { canvas: c, size, originX: size / 2, originY: size / 2 };
+}
+
+function _buildElectricOrbSprite() {
+    const r = 10;
+    const size = r * 4.8;       // padding for the halo
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(size);
+    c.height = Math.ceil(size);
+    const cx = c.getContext('2d');
+    cx.translate(size / 2, size / 2);
+
+    // Outer violet aura (no shadowBlur)
+    const aura = cx.createRadialGradient(0, 0, 0, 0, 0, r * 2.4);
+    aura.addColorStop(0, 'rgba(192, 132, 252, 0.85)');
+    aura.addColorStop(0.45, 'rgba(168, 85, 247, 0.55)');
+    aura.addColorStop(0.85, 'rgba(124, 58, 237, 0.22)');
+    aura.addColorStop(1, 'rgba(88, 28, 135, 0)');
+    cx.fillStyle = aura;
+    cx.beginPath();
+    cx.arc(0, 0, r * 2.4, 0, Math.PI * 2);
+    cx.fill();
+
+    // Violet core
+    const core = cx.createRadialGradient(0, 0, 0, 0, 0, r);
+    core.addColorStop(0, '#f5d0fe');
+    core.addColorStop(0.25, '#e9d5ff');
+    core.addColorStop(0.6, '#c084fc');
+    core.addColorStop(0.85, '#a855f7');
+    core.addColorStop(1, '#7e22ce');
+    cx.fillStyle = core;
+    cx.beginPath();
+    cx.arc(0, 0, r, 0, Math.PI * 2);
+    cx.fill();
+
+    // White-hot core highlight
+    cx.fillStyle = '#ffffff';
+    cx.beginPath();
+    cx.arc(0, 0, r * 0.32, 0, Math.PI * 2);
+    cx.fill();
+
+    return { canvas: c, size, originX: size / 2, originY: size / 2 };
+}
+
+function _buildElectricOrbCrackleSprite() {
+    // Pre-rasterised crackle pattern rotated at draw time. Static noise baked in.
+    const r = 10;
+    const size = r * 4;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(size);
+    c.height = Math.ceil(size);
+    const cx = c.getContext('2d');
+    cx.translate(size / 2, size / 2);
+    cx.strokeStyle = 'rgba(216, 180, 254, 0.7)';
+    cx.lineWidth = 1.6;
+    for (let i = 0; i < 5; i++) {
+        const a = (Math.PI * 2 * i) / 5;
+        const r1 = r * 1.2;
+        const r2 = r * 1.8;
+        cx.beginPath();
+        cx.moveTo(Math.cos(a) * r1, Math.sin(a) * r1);
+        const midX = (Math.cos(a) * (r1 + r2) / 2);
+        const midY = (Math.sin(a) * (r1 + r2) / 2);
+        cx.lineTo(midX, midY);
+        cx.lineTo(Math.cos(a) * r2, Math.sin(a) * r2);
+        cx.stroke();
+    }
+    return { canvas: c, size, originX: size / 2, originY: size / 2 };
+}
+
+function _buildElectricOrbArcSprite() {
+    // Pre-baked arc segment. Randomness baked in once.
+    const w = 60;
+    const h = 24;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const cx = c.getContext('2d');
+    cx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
+    cx.lineWidth = 3.5;
+    cx.lineCap = 'round';
+    cx.beginPath();
+    cx.moveTo(0, h / 2);
+    for (let s = 1; s < 10; s++) {
+        const t = s / 10;
+        const mx = w * t;
+        const my = h / 2 + (Math.sin(s * 3.7) * 6);
+        cx.lineTo(mx, my);
+    }
+    cx.stroke();
+    // bright inner core
+    cx.strokeStyle = 'rgba(245, 208, 254, 0.95)';
+    cx.lineWidth = 1.6;
+    cx.beginPath();
+    cx.moveTo(0, h / 2);
+    for (let s = 1; s < 10; s++) {
+        const t = s / 10;
+        const mx = w * t;
+        const my = h / 2 + (Math.sin(s * 3.7) * 3);
+        cx.lineTo(mx, my);
+    }
+    cx.stroke();
+    return { canvas: c, w, h };
+}
+
+function _buildElectricOrbShockwaveSprite() {
+    // Static violet ring sprite - reused for every shockwave; we just scale it.
+    const size = CONFIG.ELECTRIC_ORBS.SHOCKWAVE_RADIUS * 2 + 8;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const cx = c.getContext('2d');
+    cx.translate(size / 2, size / 2);
+    cx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
+    cx.lineWidth = 5;
+    cx.beginPath();
+    cx.arc(0, 0, CONFIG.ELECTRIC_ORBS.SHOCKWAVE_RADIUS, 0, Math.PI * 2);
+    cx.stroke();
+    // inner bright ring
+    cx.strokeStyle = 'rgba(245, 208, 254, 0.7)';
+    cx.lineWidth = 2;
+    cx.beginPath();
+    cx.arc(0, 0, CONFIG.ELECTRIC_ORBS.SHOCKWAVE_RADIUS * 0.85, 0, Math.PI * 2);
+    cx.stroke();
+    return { canvas: c, size, originX: size / 2, originY: size / 2 };
+}
+
+function _ensureSpriteCache() {
+    if (_spriteCache.version === SPRITE_CACHE_VERSION) return;
+    _spriteCache.katana = _buildKatanaSprite(false);
+    _spriteCache.katanaEvo = _buildKatanaSprite(true);
+    _spriteCache.electricOrb = _buildElectricOrbSprite();
+    _spriteCache.electricOrbCrackle = _buildElectricOrbCrackleSprite();
+    _spriteCache.electricOrbArc = _buildElectricOrbArcSprite();
+    _spriteCache.electricOrbShockwave = _buildElectricOrbShockwaveSprite();
+    _spriteCache.version = SPRITE_CACHE_VERSION;
+}
+
+// Public API - consumed by player.js for Katana blades and used internally
+// for Electric Orb rendering. Returns null until the cache is initialised
+// so callers can safely fall back to procedural drawing on the first frame.
+const ProjectileSprites = {
+    init() { _ensureSpriteCache(); },
+    get katana() { _ensureSpriteCache(); return _spriteCache.katana; },
+    get katanaEvo() { _ensureSpriteCache(); return _spriteCache.katanaEvo; },
+    get electricOrb() { _ensureSpriteCache(); return _spriteCache.electricOrb; },
+    get electricOrbCrackle() { _ensureSpriteCache(); return _spriteCache.electricOrbCrackle; },
+    get electricOrbArc() { _ensureSpriteCache(); return _spriteCache.electricOrbArc; },
+    get electricOrbShockwave() { _ensureSpriteCache(); return _spriteCache.electricOrbShockwave; }
+};
+
 class Projectile {
     constructor() {
         this.active = false;
@@ -329,16 +583,13 @@ class Projectile {
         ctx.fillStyle = coreGrad;
         ctx.fill();
 
-        // Outline / stroke
+        // Outline / stroke (no shadowBlur - mobile GPU bottleneck)
         if (isPen) {
-            // High-intensity red outline with shadow glow
-            ctx.shadowColor = '#ff2222';
-            ctx.shadowBlur = 8 + pulse * 6;
+            // High-intensity red outline - solid stroke only
             ctx.strokeStyle = `rgba(255, ${Math.floor(40 + pulse * 60)}, ${Math.floor(40 + pulse * 60)}, 1)`;
             ctx.lineWidth = 2.5;
             ctx.stroke();
             // Secondary bright inner ring
-            ctx.shadowBlur = 0;
             ctx.strokeStyle = `rgba(255, 200, 200, ${0.7 + pulse * 0.3})`;
             ctx.lineWidth = 1;
             ctx.stroke();
@@ -1045,116 +1296,120 @@ class ElectricOrbs {
 
     draw(ctx) {
         if (!this.active || this.orbs.length === 0) return;
-        const time = performance.now() / 1000;
         const owner = this.owner;
 
-        // Draw expanding violet shockwaves first (behind orbs)
-        for (let s = 0; s < this.shockwaves.length; s++) {
-            this._drawShockwave(ctx, this.shockwaves[s], time);
+        // Draw expanding violet shockwaves first (behind orbs) - using cached sprite
+        const sw = ProjectileSprites.electricOrbShockwave;
+        if (sw) {
+            for (let s = 0; s < this.shockwaves.length; s++) {
+                this._drawShockwave(ctx, this.shockwaves[s], sw);
+            }
+        } else {
+            for (let s = 0; s < this.shockwaves.length; s++) {
+                this._drawShockwave(ctx, this.shockwaves[s], null);
+            }
         }
 
-        // High-frequency inter-orb electric arcs (violet)
-        const arcChance = CONFIG.ELECTRIC_ORBS.ARC_CHANCE *
-            (0.5 + (this.level - 1) * 0.15);
-        if (this.orbs.length >= 2) {
-            // Multiple arcs at higher level
+        // Inter-orb arcs (cached, no per-frame shadowBlur)
+        const arcSprite = ProjectileSprites.electricOrbArc;
+        if (arcSprite && this.orbs.length >= 2) {
+            const arcChance = CONFIG.ELECTRIC_ORBS.ARC_CHANCE *
+                (0.5 + (this.level - 1) * 0.15);
             const arcCount = 1 + Math.floor(this.level / 2);
             for (let a = 0; a < arcCount; a++) {
                 if (Math.random() < arcChance) {
                     const i = Math.floor(Math.random() * this.orbs.length);
                     const j = (i + 1 + Math.floor(Math.random() * (this.orbs.length - 1))) % this.orbs.length;
                     if (i !== j) {
-                        this._drawArc(ctx, this.orbs[i], this.orbs[j], time);
+                        this._drawArc(ctx, this.orbs[i], this.orbs[j], arcSprite);
                     }
                 }
             }
         }
 
-        // Draw each orb
-        for (let i = 0; i < this.orbs.length; i++) {
-            const orb = this.orbs[i];
-            this._drawOrb(ctx, orb.x, orb.y, time, i);
+        // Draw each orb via cached sprite
+        const orbSprite = ProjectileSprites.electricOrb;
+        const crackle = ProjectileSprites.electricOrbCrackle;
+        if (orbSprite) {
+            for (let i = 0; i < this.orbs.length; i++) {
+                const orb = this.orbs[i];
+                ctx.drawImage(
+                    orbSprite.canvas,
+                    orb.x - orbSprite.size / 2,
+                    orb.y - orbSprite.size / 2,
+                    orbSprite.size,
+                    orbSprite.size
+                );
+                if (crackle) {
+                    ctx.drawImage(
+                        crackle.canvas,
+                        orb.x - crackle.size / 2,
+                        orb.y - crackle.size / 2,
+                        crackle.size,
+                        crackle.size
+                    );
+                }
+            }
+        } else {
+            const time = performance.now() / 1000;
+            for (let i = 0; i < this.orbs.length; i++) {
+                const orb = this.orbs[i];
+                this._drawOrb(ctx, orb.x, orb.y, time, i);
+            }
         }
     }
 
     _drawOrb(ctx, x, y, time, idx) {
+        // Fallback procedural draw (no shadowBlur - solid dual-color fills only).
         const pulse = 0.5 + Math.sin(time * 9 + idx * 0.7) * 0.5;
         const r = 10;
-        const coreColor = CONFIG.ELECTRIC_ORBS.CORE_COLOR;   // violet
-        const glowColor = CONFIG.ELECTRIC_ORBS.GLOW_COLOR;   // lighter violet
-        const blurR = CONFIG.ELECTRIC_ORBS.BLUR_RADIUS;
 
-        // Outer violet aura (blur-style glow)
-        ctx.save();
-        ctx.shadowColor = glowColor;
-        ctx.shadowBlur = blurR;
+        ctx.beginPath();
+        ctx.arc(x, y, r * 2.4, 0, Math.PI * 2);
         const aura = ctx.createRadialGradient(x, y, 0, x, y, r * 2.4);
         aura.addColorStop(0, `rgba(192, 132, 252, ${0.7 + pulse * 0.25})`);
         aura.addColorStop(0.45, `rgba(168, 85, 247, ${0.45 + pulse * 0.2})`);
         aura.addColorStop(0.85, `rgba(124, 58, 237, ${0.2})`);
         aura.addColorStop(1, 'rgba(88, 28, 135, 0)');
-        ctx.beginPath();
-        ctx.arc(x, y, r * 2.4, 0, Math.PI * 2);
         ctx.fillStyle = aura;
         ctx.fill();
-        ctx.restore();
 
-        // High-frequency violet lightning crackles around the orb
-        ctx.save();
-        ctx.shadowColor = glowColor;
-        ctx.shadowBlur = 6;
-        for (let i = 0; i < 5; i++) {
-            const a = (Math.PI * 2 * i) / 5 + time * 4 + idx;
-            const r1 = r * 1.2;
-            const r2 = r * 1.8;
-            ctx.beginPath();
-            ctx.moveTo(x + Math.cos(a) * r1, y + Math.sin(a) * r1);
-            const midX = (x + Math.cos(a) * (r1 + r2) / 2) + (Math.random() - 0.5) * 5;
-            const midY = (y + Math.sin(a) * (r1 + r2) / 2) + (Math.random() - 0.5) * 5;
-            ctx.lineTo(midX, midY);
-            ctx.lineTo(x + Math.cos(a) * r2, y + Math.sin(a) * r2);
-            ctx.strokeStyle = `rgba(216, 180, 254, ${0.65 + Math.random() * 0.35})`;
-            ctx.lineWidth = 1.6;
-            ctx.stroke();
-        }
-        ctx.restore();
-
-        // Core orb (violet)
-        ctx.save();
-        ctx.shadowColor = coreColor;
-        ctx.shadowBlur = 8;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
         const core = ctx.createRadialGradient(x, y, 0, x, y, r);
         core.addColorStop(0, '#f5d0fe');
         core.addColorStop(0.25, '#e9d5ff');
         core.addColorStop(0.6, '#c084fc');
         core.addColorStop(0.85, '#a855f7');
         core.addColorStop(1, '#7e22ce');
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fillStyle = core;
         ctx.fill();
 
-        // Inner white-hot core
         ctx.beginPath();
         ctx.arc(x, y, r * 0.32, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff';
         ctx.fill();
-        ctx.restore();
     }
 
-    _drawArc(ctx, a, b, time) {
+    _drawArc(ctx, a, b, arcSprite) {
+        // Stamped arc sprite, rotated to face b from a.
         const dx = b.x - a.x;
         const dy = b.y - a.y;
         const dist = Math.sqrt(dx * dx + dy * dy);
         if (dist < 1) return;
-        const segments = 10;
-        const coreColor = CONFIG.ELECTRIC_ORBS.CORE_COLOR;
-        const glowColor = CONFIG.ELECTRIC_ORBS.GLOW_COLOR;
 
-        // Outer violet glow
-        ctx.save();
-        ctx.shadowColor = glowColor;
-        ctx.shadowBlur = 12;
+        if (arcSprite) {
+            const angle = Math.atan2(dy, dx);
+            ctx.save();
+            ctx.translate(a.x, a.y);
+            ctx.rotate(angle);
+            ctx.drawImage(arcSprite.canvas, 0, -arcSprite.h / 2, arcSprite.w, arcSprite.h);
+            ctx.restore();
+            return;
+        }
+
+        // Procedural fallback (no shadowBlur)
+        const segments = 10;
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         for (let s = 1; s < segments; s++) {
@@ -1167,13 +1422,11 @@ class ElectricOrbs {
             ctx.lineTo(mx + perpX * offset, my + perpY * offset);
         }
         ctx.lineTo(b.x, b.y);
-        ctx.strokeStyle = `rgba(192, 132, 252, ${0.7 + Math.random() * 0.3})`;
+        ctx.strokeStyle = 'rgba(192, 132, 252, 0.85)';
         ctx.lineWidth = 3.5;
         ctx.lineCap = 'round';
         ctx.stroke();
-        ctx.restore();
 
-        // Inner bright white-violet core
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
         for (let s = 1; s < segments; s++) {
@@ -1192,37 +1445,38 @@ class ElectricOrbs {
         ctx.stroke();
     }
 
-    _drawShockwave(ctx, sw, time) {
+    _drawShockwave(ctx, sw, shockwaveSprite) {
         const t = sw.age / sw.duration;
         const radius = sw.maxRadius * t;
         const alpha = (1 - t) * 0.85;
 
-        // Outer wide violet ring
-        ctx.save();
-        ctx.shadowColor = CONFIG.ELECTRIC_ORBS.GLOW_COLOR;
-        ctx.shadowBlur = 14;
+        if (shockwaveSprite) {
+            const sizeScale = radius / CONFIG.ELECTRIC_ORBS.SHOCKWAVE_RADIUS;
+            const size = shockwaveSprite.size * sizeScale;
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.drawImage(
+                shockwaveSprite.canvas,
+                sw.x - size / 2,
+                sw.y - size / 2,
+                size,
+                size
+            );
+            ctx.restore();
+            return;
+        }
+
+        // Procedural fallback (no shadowBlur)
         ctx.beginPath();
         ctx.arc(sw.x, sw.y, radius, 0, Math.PI * 2);
         ctx.strokeStyle = `rgba(192, 132, 252, ${alpha * 0.75})`;
         ctx.lineWidth = 4 + (1 - t) * 3;
         ctx.stroke();
-        ctx.restore();
 
-        // Inner bright ring
         ctx.beginPath();
         ctx.arc(sw.x, sw.y, radius * 0.85, 0, Math.PI * 2);
         ctx.strokeStyle = `rgba(245, 208, 254, ${alpha * 0.6})`;
         ctx.lineWidth = 1.5;
         ctx.stroke();
-
-        // Faint inner fill (quick fade)
-        const fillGrad = ctx.createRadialGradient(sw.x, sw.y, 0, sw.x, sw.y, radius);
-        fillGrad.addColorStop(0, `rgba(168, 85, 247, 0)`);
-        fillGrad.addColorStop(0.7, `rgba(168, 85, 247, ${alpha * 0.08})`);
-        fillGrad.addColorStop(1, `rgba(192, 132, 252, ${alpha * 0.18})`);
-        ctx.beginPath();
-        ctx.arc(sw.x, sw.y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = fillGrad;
-        ctx.fill();
     }
 }

@@ -245,8 +245,13 @@ class Enemy {
         }
     }
 
+    // Separation force - only computed on heavy collision ticks (30 Hz)
     _applySeparation(grid) {
         if (this.ignoreSeparation || this.isBoss) return { x: 0, y: 0 };
+        if (!this._game || !this._game._heavyCollisionThisFrame) {
+            // Movement vector carries residual separation from previous tick
+            return { x: this._sepX || 0, y: this._sepY || 0 };
+        }
         const queryResult = [];
         grid.queryLocal(this.x, this.y, queryResult);
 
@@ -272,7 +277,11 @@ class Enemy {
             }
         }
 
-        return { x: sepX * 2.5, y: sepY * 2.5, count: sepCount };
+        const outX = sepX * 2.5;
+        const outY = sepY * 2.5;
+        this._sepX = outX;
+        this._sepY = outY;
+        return { x: outX, y: outY, count: sepCount };
     }
 
     _updateWalker(dt, player, grid) {
